@@ -53,7 +53,7 @@ func (s *PayoutService) CreatePayout(
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-
+ 
 	payout := &model.Payout{
 		ID:             uuid.NewString(),
 		BeneficiaryID:  req.BeneficiaryID,
@@ -72,7 +72,7 @@ func (s *PayoutService) CreatePayout(
 	if err != nil {
 		return nil, err
 	}
-
+	
 	event := kafka.PayoutCreatedEvent{
 		PayoutID:      payout.ID,
 		BeneficiaryID: payout.BeneficiaryID,

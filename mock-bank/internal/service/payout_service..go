@@ -15,10 +15,14 @@ import (
 	"github.com/google/uuid"
 )
 
-type PayoutService struct{}
+type PayoutService struct {
+	webhookURL string
+}
 
-func NewPayoutService() *PayoutService {
-	return &PayoutService{}
+func NewPayoutService(webhookURL string) *PayoutService {
+	return &PayoutService{
+		webhookURL: webhookURL,
+	}
 }
 func (s *PayoutService) CreatePayout(
 	req model.CreatePayoutRequest,
@@ -79,7 +83,7 @@ func (s *PayoutService) CreatePayout(
 		}
 
 		resp, err := http.Post(
-			"http://localhost:8080/webhooks/bank",
+			s.webhookURL,
 			"application/json",
 			bytes.NewBuffer(body),
 		)

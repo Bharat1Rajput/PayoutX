@@ -66,7 +66,7 @@ func (s *Service) Reconcile(
 
 		err = s.repo.UpdateStatus(
 			ctx,
-			payout.BankReference,
+			payout.ID,
 			bankPayout.Status,
 		)
 

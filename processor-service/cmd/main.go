@@ -12,15 +12,15 @@ import (
 func main() {
 
 	bankClient := bank.NewClient(
-		"http://localhost:8081",
+		MockBankURL,
 	)
 
 	payoutClient := payout.NewClient(
-		"http://localhost:8080",
+		PayoutServiceURL,
 	)
 
 	dlqProducer := kafka.NewProducer(
-		"localhost:9092",
+		KafkaBroker,
 		"payout-dlq",
 	)
 
@@ -31,7 +31,7 @@ func main() {
 	)
 
 	consumer := kafka.NewConsumer(
-		"localhost:9092",
+		KafkaBroker,
 		"payout.created",
 		"processor-group",
 		payoutWorker,

@@ -1,0 +1,16 @@
+.git
+.gitignore
+
+.vscode
+
+Dockerfile
+
+README.md
+
+bin
+tmp
+dist
+
+*.log
+
+.env

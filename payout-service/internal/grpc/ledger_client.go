@@ -15,10 +15,10 @@ type LedgerClient struct {
 	client pb.LedgerServiceClient
 }
 
-func NewLedgerClient() *LedgerClient {
+func NewLedgerClient(address string) *LedgerClient {
 
 	conn, err := grpc.NewClient(
-		"localhost:50051",
+		address,
 		grpc.WithTransportCredentials(
 			insecure.NewCredentials(),
 		),

@@ -9,13 +9,16 @@ import (
 
 func main() {
 
-	payoutService := service.NewPayoutService()
+	payoutService := service.NewPayoutService(PayoutServiceURL)
 
 	payoutHandler := handler.NewPayoutHandler(
 		payoutService,
 	)
 
 	router := gin.Default()
+	router.GET("/health", func(c *gin.Context) {
+		c.JSON(200, gin.H{"status": "UP"})
+	})
 
 	router.POST(
 		"/payouts",
@@ -26,5 +29,5 @@ func main() {
 		"/payouts/:id",
 		payoutHandler.GetPayout,
 	)
-	router.Run(":8081")
+	router.Run(MockBankAddr)
 }

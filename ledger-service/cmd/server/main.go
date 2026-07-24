@@ -17,7 +17,7 @@ import (
 
 func main() {
 
-	db := database.NewPostgres()
+	db := database.NewPostgres(PostgresURL)
 
 	repo := repository.NewPostgresLedgerRepo(
 		db,
@@ -33,7 +33,7 @@ func main() {
 
 	lis, err := net.Listen(
 		"tcp",
-		":50051",
+		LedgerServiceAddr,
 	)
 
 	if err != nil {
@@ -47,7 +47,7 @@ func main() {
 		handler,
 	)
 
-	log.Println("ledger grpc server running on :50051")
+	log.Printf("ledger grpc server running on %s", LedgerServiceAddr)
 
 	if err := grpcServer.Serve(lis); err != nil {
 		log.Fatal(err)
