@@ -9,25 +9,24 @@ type Payout struct {
 }
 
 var (
-	payouts = make(map[string]Payout)
-	mu      sync.RWMutex
+	byRef = make(map[string]Payout)
+	byID  = make(map[string]Payout)
+	mu    sync.RWMutex
 )
 
 func Save(payout Payout) {
 	mu.Lock()
 	defer mu.Unlock()
-
-	payouts[payout.BankReference] = payout
+	byRef[payout.BankReference] = payout
+	byID[payout.PayoutID] = payout
 }
 
-func Get(
-	bankReference string,
-) (Payout, bool) {
-
+func Get(idOrRef string) (Payout, bool) {
 	mu.RLock()
 	defer mu.RUnlock()
-
-	payout, ok := payouts[bankReference]
-
+	if payout, ok := byRef[idOrRef]; ok {
+		return payout, true
+	}
+	payout, ok := byID[idOrRef]
 	return payout, ok
 }

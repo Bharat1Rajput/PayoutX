@@ -2,53 +2,43 @@ package reconciliation
 
 import (
 	"context"
-	"log"
+	"log/slog"
 
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/bank"
-	"github.com/Bharat1Rajput/payoutX/payout-service/internal/repository"
+	"github.com/Bharat1Rajput/payoutX/payout-service/internal/service"
 )
 
 type Service struct {
-	repo       repository.PayoutRepository
+	payouts    *service.PayoutService
 	bankClient *bank.Client
 }
 
-func NewService(
-	repo repository.PayoutRepository,
-	bankClient *bank.Client,
-) *Service {
-
+func NewService(payouts *service.PayoutService, bankClient *bank.Client) *Service {
 	return &Service{
-		repo:       repo,
+		payouts:    payouts,
 		bankClient: bankClient,
 	}
 }
 
-func (s *Service) Reconcile(
-	ctx context.Context,
-) error {
-
-	payouts, err := s.repo.GetProcessing(ctx)
+func (s *Service) Reconcile(ctx context.Context) error {
+	payouts, err := s.payouts.GetProcessing(ctx)
 	if err != nil {
 		return err
 	}
 
-	log.Printf(
-		"found %d processing payouts",
-		len(payouts),
-	)
+	slog.Info("reconciliation scan", "count", len(payouts))
 
 	for _, payout := range payouts {
+		lookupID := payout.BankReference
+		if lookupID == "" {
+			lookupID = payout.ID
+		}
 
-		bankPayout, err := s.bankClient.GetPayout(
-			payout.BankReference,
-		)
-
+		bankPayout, err := s.bankClient.GetPayout(ctx, lookupID)
 		if err != nil {
-			log.Printf(
-				"failed to fetch bank status for payout=%s: %v",
-				payout.BankReference,
-				err,
+			slog.Warn("bank enquiry failed",
+				"payout_id", payout.ID,
+				"error", err,
 			)
 			continue
 		}
@@ -57,24 +47,23 @@ func (s *Service) Reconcile(
 			continue
 		}
 
-		log.Printf(
-			"reconciliation updating payout=%s from %s to %s",
-			payout.BankReference,
-			payout.Status,
-			bankPayout.Status,
+		slog.Info("reconciliation transition",
+			"payout_id", payout.ID,
+			"from", payout.Status,
+			"to", bankPayout.Status,
 		)
 
-		err = s.repo.UpdateStatus(
+		err = s.payouts.UpdatePayoutStatus(
 			ctx,
 			payout.ID,
 			bankPayout.Status,
+			"reconciliation",
+			"bank status enquiry",
 		)
-
 		if err != nil {
-			log.Printf(
-				"failed updating payout=%s: %v",
-				payout.BankReference,
-				err,
+			slog.Warn("reconciliation transition failed",
+				"payout_id", payout.ID,
+				"error", err,
 			)
 		}
 	}

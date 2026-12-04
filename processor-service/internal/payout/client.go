@@ -2,18 +2,27 @@ package payout
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 )
 
 type Client struct {
-	baseURL string
+	baseURL    string
+	httpClient *http.Client
 }
 
-func NewClient(baseURL string) *Client {
+func NewClient(baseURL string, timeout time.Duration) *Client {
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
 	return &Client{
 		baseURL: baseURL,
+		httpClient: &http.Client{
+			Timeout: timeout,
+		},
 	}
 }
 
@@ -25,98 +34,60 @@ type UpdateBankReferenceRequest struct {
 	BankReference string `json:"bank_reference"`
 }
 
-func (c *Client) UpdateStatus(
-	payoutID string,
-	status string,
-) error {
-
-	reqBody := UpdateStatusRequest{
-		Status: status,
-	}
-
-	body, err := json.Marshal(reqBody)
+func (c *Client) UpdateStatus(ctx context.Context, payoutID, status string) error {
+	body, err := json.Marshal(UpdateStatusRequest{Status: status})
 	if err != nil {
 		return err
 	}
 
-	req, err := http.NewRequest(
+	req, err := http.NewRequestWithContext(
+		ctx,
 		http.MethodPatch,
 		fmt.Sprintf("%s/payouts/%s/status", c.baseURL, payoutID),
 		bytes.NewBuffer(body),
 	)
-
 	if err != nil {
 		return err
 	}
+	req.Header.Set("Content-Type", "application/json")
 
-	req.Header.Set(
-		"Content-Type",
-		"application/json",
-	)
-
-	client := &http.Client{}
-
-	resp, err := client.Do(req)
+	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return err
 	}
-
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf(
-			"failed to update payout status: %d",
-			resp.StatusCode,
-		)
+		return fmt.Errorf("failed to update payout status: %d", resp.StatusCode)
 	}
-
 	return nil
 }
 
-func (c *Client) UpdateBankReference(
-	payoutID string,
-	bankReference string,
-) error {
-
-	reqBody := UpdateBankReferenceRequest{
-		BankReference: bankReference,
-	}
-
-	body, err := json.Marshal(reqBody)
+func (c *Client) UpdateBankReference(ctx context.Context, payoutID, bankReference string) error {
+	body, err := json.Marshal(UpdateBankReferenceRequest{BankReference: bankReference})
 	if err != nil {
 		return err
 	}
 
-	req, err := http.NewRequest(
+	req, err := http.NewRequestWithContext(
+		ctx,
 		http.MethodPatch,
 		fmt.Sprintf("%s/payouts/%s/bank-reference", c.baseURL, payoutID),
 		bytes.NewBuffer(body),
 	)
-
 	if err != nil {
 		return err
 	}
+	req.Header.Set("Content-Type", "application/json")
 
-	req.Header.Set(
-		"Content-Type",
-		"application/json",
-	)
-
-	client := &http.Client{}
-
-	resp, err := client.Do(req)
+	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return err
 	}
-
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf(
-			"failed to update bank reference: %d",
-			resp.StatusCode,
-		)
+		return fmt.Errorf("failed to update bank reference: %d", resp.StatusCode)
 	}
-
 	return nil
 }

@@ -8,36 +8,20 @@ import (
 )
 
 type PayoutRepository interface {
-	Create(
-		ctx context.Context, payout *model.Payout,
-	) error
-	UpdateStatus(
-		ctx context.Context, payoutID string, status string,
-	) error
-
-	GetByID(
-		ctx context.Context,
-		id string,
-	) (*model.Payout, error)
-
-	GetByIdempotencyKey(
-		ctx context.Context,
-		key string,
-	) (*model.Payout, error)
-
-	CreateTx(
+	Create(ctx context.Context, payout *model.Payout) error
+	GetByID(ctx context.Context, id string) (*model.Payout, error)
+	GetByMerchantIdempotencyKey(ctx context.Context, merchantID, key string) (*model.Payout, error)
+	TryInsertTx(ctx context.Context, tx pgx.Tx, payout *model.Payout) (bool, error)
+	TransitionTx(
 		ctx context.Context,
 		tx pgx.Tx,
-		payout *model.Payout,
-	) error
-
-	UpdateBankReference(
-		ctx context.Context,
 		payoutID string,
-		bankReference string,
+		expectedFrom string,
+		to string,
+		source string,
+		reason string,
 	) error
-	GetProcessing(
-    ctx context.Context,
-) ([]model.Payout, error)
-
+	UpdateBankReference(ctx context.Context, payoutID string, bankReference string) error
+	GetProcessing(ctx context.Context) ([]model.Payout, error)
+	CountByMerchantIdempotencyKey(ctx context.Context, merchantID, key string) (int, error)
 }

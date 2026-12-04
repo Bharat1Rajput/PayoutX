@@ -2,6 +2,11 @@ package main
 
 import (
 	"context"
+	"log"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/Bharat1Rajput/payoutX/processor-service/internal/bank"
 	"github.com/Bharat1Rajput/payoutX/processor-service/internal/kafka"
@@ -10,32 +15,29 @@ import (
 )
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
 
-	bankClient := bank.NewClient(
-		MockBankURL,
-	)
+	cfg, err := LoadConfig()
+	if err != nil {
+		log.Fatal(err)
+	}
 
-	payoutClient := payout.NewClient(
-		PayoutServiceURL,
-	)
+	bankClient := bank.NewClient(cfg.MockBankURL, cfg.HTTPClientTimeout)
+	payoutClient := payout.NewClient(cfg.PayoutServiceURL, cfg.HTTPClientTimeout)
+	dlqProducer := kafka.NewProducer(cfg.KafkaBroker, "payout-dlq")
 
-	dlqProducer := kafka.NewProducer(
-		KafkaBroker,
-		"payout-dlq",
-	)
-
-	payoutWorker := worker.NewPayoutWorker(
-		bankClient,
-		payoutClient,
-		dlqProducer,
-	)
-
+	payoutWorker := worker.NewPayoutWorker(bankClient, payoutClient, dlqProducer)
 	consumer := kafka.NewConsumer(
-		KafkaBroker,
+		cfg.KafkaBroker,
 		"payout.created",
 		"processor-group",
 		payoutWorker,
 	)
 
-	consumer.Start(context.Background())
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	slog.Info("processor-service starting")
+	consumer.Start(ctx)
+	slog.Info("processor-service stopped")
 }

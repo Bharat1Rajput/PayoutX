@@ -1,8 +1,9 @@
 package model
 
 const (
-	PayoutProcessing = "PROCESSING"
-	PayoutFailed     = "FAILED"
+	PayoutProcessing          = "PROCESSING"
+	PayoutPendingConfirmation = "PENDING_CONFIRMATION"
+	PayoutFailed              = "FAILED"
 )
 
 type PayoutCreatedEvent struct {

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/Bharat1Rajput/payoutX/processor-service/internal/bank"
@@ -24,7 +24,6 @@ func NewPayoutWorker(
 	payoutClient *payout.Client,
 	dlqProducer port.DLQPublisher,
 ) *PayoutWorker {
-
 	return &PayoutWorker{
 		bankClient:   bankClient,
 		payoutClient: payoutClient,
@@ -32,152 +31,78 @@ func NewPayoutWorker(
 	}
 }
 
-func (w *PayoutWorker) ExecutePayout(
-	event model.PayoutCreatedEvent,
-) error {
+func (w *PayoutWorker) ExecutePayout(event model.PayoutCreatedEvent) error {
+	ctx := context.Background()
 
-	log.Printf(
-		"starting payout processing: payout_id=%s",
-		event.PayoutID,
-	)
+	slog.Info("starting payout processing", "payout_id", event.PayoutID)
 
-	err := w.payoutClient.UpdateStatus(
-		event.PayoutID,
-		model.PayoutProcessing,
-	)
-
-	if err != nil {
+	if err := w.payoutClient.UpdateStatus(ctx, event.PayoutID, model.PayoutProcessing); err != nil {
 		return err
 	}
-
-	log.Printf(
-		"payout=%s marked as %s",
-		event.PayoutID,
-		model.PayoutProcessing,
-	)
 
 	var (
 		resp    *bank.CreatePayoutResponse
 		lastErr error
 	)
-
 	const maxRetries = 3
 
 	for attempt := 1; attempt <= maxRetries; attempt++ {
-
-		log.Printf(
-			"calling bank: payout=%s attempt=%d/%d",
-			event.PayoutID,
-			attempt,
-			maxRetries,
-		)
-		resp, lastErr = w.bankClient.CreatePayout(
-			bank.CreatePayoutRequest{
-				PayoutID: event.PayoutID,
-				Amount:   event.Amount,
-			},
+		slog.Info("calling bank",
+			"payout_id", event.PayoutID,
+			"attempt", attempt,
+			"max_retries", maxRetries,
 		)
 
-		log.Printf(
-			"bank response err=%v",
-			lastErr,
-		)
-
+		resp, lastErr = w.bankClient.CreatePayout(ctx, bank.CreatePayoutRequest{
+			PayoutID: event.PayoutID,
+			Amount:   event.Amount,
+		})
 		if lastErr == nil {
 			break
 		}
 
-		log.Printf(
-			"bank call failed: payout=%s attempt=%d error=%v",
-			event.PayoutID,
-			attempt,
-			lastErr,
+		slog.Warn("bank call failed",
+			"payout_id", event.PayoutID,
+			"attempt", attempt,
+			"error", lastErr,
 		)
-
 		if attempt < maxRetries {
 			time.Sleep(2 * time.Second)
 		}
 	}
 
 	if lastErr != nil {
-
-		// Mark payout as FAILED
-		err := w.payoutClient.UpdateStatus(
-			event.PayoutID,
-			model.PayoutFailed,
-		)
-
-		if err != nil {
-			log.Printf(
-				"failed to mark payout as failed: %v",
-				err,
-			)
+		if err := w.payoutClient.UpdateStatus(ctx, event.PayoutID, model.PayoutFailed); err != nil {
+			slog.Error("failed to mark payout as failed", "payout_id", event.PayoutID, "error", err)
 		}
 
-		// Publish failed event to DLQ
 		failedEvent := model.PayoutFailedEvent{
 			PayoutID: event.PayoutID,
 			Amount:   event.Amount,
 			Reason:   lastErr.Error(),
 		}
-
-		eventBytes, err := json.Marshal(
-			failedEvent,
-		)
-
+		eventBytes, err := json.Marshal(failedEvent)
 		if err != nil {
 			return err
 		}
-
-		err = w.dlqProducer.Publish(
-			context.Background(),
-			[]byte(event.PayoutID),
-			eventBytes,
-		)
-
-		if err != nil {
-			log.Printf(
-				"failed to publish dlq event: %v",
-				err,
-			)
+		if err := w.dlqProducer.Publish(ctx, []byte(event.PayoutID), eventBytes); err != nil {
+			slog.Error("failed to publish dlq event", "payout_id", event.PayoutID, "error", err)
 		}
-
-		log.Printf(
-			"payout=%s sent to dlq",
-			event.PayoutID,
-		)
-
-		return fmt.Errorf(
-			"bank call failed after %d attempts: %w",
-			maxRetries,
-			lastErr,
-		)
+		return fmt.Errorf("bank call failed after %d attempts: %w", maxRetries, lastErr)
 	}
 
-	log.Printf(
-	"bank accepted payout=%s ref=%s",
-	event.PayoutID,
-	resp.BankReference,
-)
+	if err := w.payoutClient.UpdateBankReference(ctx, event.PayoutID, resp.BankReference); err != nil {
+		return fmt.Errorf("failed to update bank reference: %w", err)
+	}
 
-// Save bank reference in payout-service
-err = w.payoutClient.UpdateBankReference(
-	event.PayoutID,
-	resp.BankReference,
-)
+	// Ambiguous completion path: wait for webhook/enquiry rather than SUCCESS here.
+	if err := w.payoutClient.UpdateStatus(ctx, event.PayoutID, model.PayoutPendingConfirmation); err != nil {
+		return fmt.Errorf("failed to mark pending confirmation: %w", err)
+	}
 
-if err != nil {
-	return fmt.Errorf(
-		"failed to update bank reference: %w",
-		err,
+	slog.Info("payout pending confirmation",
+		"payout_id", event.PayoutID,
+		"bank_reference", resp.BankReference,
 	)
-}
-
-log.Printf(
-	"bank reference saved for payout=%s",
-	event.PayoutID,
-)
-
-
 	return nil
 }

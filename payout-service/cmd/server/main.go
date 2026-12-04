@@ -3,6 +3,12 @@ package main
 import (
 	"context"
 	"log"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -20,22 +26,31 @@ import (
 )
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
 
-	db := database.NewPostgres(PostgresURL)
+	cfg, err := LoadConfig()
+	if err != nil {
+		log.Fatal(err)
+	}
 
-	if err := migration.Run(PostgresURL); err != nil {
+	db := database.NewPostgres(cfg.PostgresURL)
+
+	migrationsPath := os.Getenv("MIGRATIONS_PATH")
+	if migrationsPath == "" {
+		migrationsPath = "file:///app/migrations"
+	}
+	if err := migration.Run(cfg.PostgresURL, migrationsPath); err != nil {
 		log.Fatal(err)
 	}
 
 	repo := repository.NewPostgresPayoutRepo(db)
 	outboxRepo := repository.NewPostgresOutboxRepo(db)
 	txManager := transaction.NewPostgresManager(db)
-	payoutRepo := repository.NewPostgresPayoutRepo(db)
 
-	outboxProducer := kafka.NewProducer(KafkaBroker, "payout.created")
+	outboxProducer := kafka.NewProducer(cfg.KafkaBroker, "payout.created")
 	publisher := outbox.NewPublisher(outboxRepo, outboxProducer)
 
-	ledgerClient := grpcClient.NewLedgerClient(LedgerAddr)
+	ledgerClient := grpcClient.NewLedgerClient(cfg.LedgerAddr)
 
 	payoutService := service.NewPayoutService(
 		repo,
@@ -43,46 +58,75 @@ func main() {
 		txManager,
 		outboxRepo,
 	)
+	payoutHandler := handler.NewPayoutHandler(payoutService)
 
-	payoutHandler := handler.NewPayoutHandler(
-		payoutService,
-	)
+	bankClient := bank.NewClient(cfg.MockBankURL, cfg.HTTPClientTimeout)
+	reconciliationService := reconciliation.NewService(payoutService, bankClient)
 
-	router := gin.Default()
+	router := gin.New()
+	router.Use(gin.Recovery())
+	router.Use(requestIDMiddleware())
+
 	router.GET("/health", func(c *gin.Context) {
-		c.JSON(200, gin.H{"status": "UP"})
+		c.JSON(http.StatusOK, gin.H{"status": "UP"})
+	})
+	router.GET("/healthz", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"status": "UP"})
+	})
+	router.GET("/readyz", func(c *gin.Context) {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+		defer cancel()
+		if err := db.Ping(ctx); err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "NOT_READY", "postgres": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "READY"})
 	})
 
-	router.POST(
-		"/payouts",
-		payoutHandler.CreatePayout,
-	)
-	router.PATCH(
-		"/payouts/:id/status",
-		payoutHandler.UpdatePayoutStatus,
-	)
+	router.POST("/payouts", payoutHandler.CreatePayout)
+	router.GET("/payouts/:id", payoutHandler.GetPayout)
+	router.PATCH("/payouts/:id/status", payoutHandler.UpdatePayoutStatus)
+	router.POST("/webhooks/bank", payoutHandler.HandleBankWebhook)
+	router.PATCH("/payouts/:id/bank-reference", payoutHandler.UpdateBankReference)
 
-	router.POST(
-		"/webhooks/bank",
-		payoutHandler.HandleBankWebhook,
-	)
-	router.PATCH(
-		"/payouts/:id/bank-reference",
-		payoutHandler.UpdateBankReference,
-	)
-
-	bankClient := bank.NewClient(
-		MockBankURL,
-	)
-
-	reconciliationService := reconciliation.NewService(
-		payoutRepo,
-		bankClient,
-	)
-
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
 	go publisher.Start(ctx)
 	go reconciliationService.Start(ctx)
-	router.Run(PayoutServiceAddr)
+
+	server := &http.Server{
+		Addr:              cfg.PayoutServiceAddr,
+		Handler:           router,
+		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+		ReadTimeout:       cfg.ReadTimeout,
+		WriteTimeout:      cfg.WriteTimeout,
+	}
+
+	go func() {
+		slog.Info("payout-service listening", "addr", cfg.PayoutServiceAddr)
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatal(err)
+		}
+	}()
+
+	<-ctx.Done()
+	slog.Info("shutting down payout-service")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = server.Shutdown(shutdownCtx)
+	db.Close()
+}
+
+func requestIDMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := c.GetHeader("X-Request-ID")
+		if id == "" {
+			id = time.Now().UTC().Format("20060102150405.000000000")
+		}
+		c.Set("request_id", id)
+		c.Writer.Header().Set("X-Request-ID", id)
+		c.Next()
+	}
 }

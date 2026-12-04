@@ -1,0 +1,16 @@
+---
+description: PayoutX engineering rules for money-correctness and concurrency
+globs:
+  - "**/*.go"
+alwaysApply: true
+---
+
+# PayoutX Engineering Rules (Strict)
+
+1. Money: Always represent amounts as `int64` / `BIGINT` minor units (paise). Never use `float64` or `NUMERIC` floats.
+2. No Check-Then-Act: Never implement idempotency, balance checks, or state transitions as SELECT followed by INSERT/UPDATE. Use PostgreSQL atomic constraints (`ON CONFLICT`, conditional `UPDATE ... WHERE balance >= $1`, and CAS `WHERE status = $expected`).
+3. Single Writer: Only `payout-service` mutates the `payouts` table, and only through one centralized `Transition()` method that writes to `payout_status_history`.
+4. Ambiguous Timeouts (G6): A bank timeout or network reset is NEVER marked `FAILED`. Transition to `PENDING_CONFIRMATION` and resolve via status enquiry or reconciliation.
+5. Context & Timeouts: Every DB, HTTP, and gRPC call must accept `context.Context` as param 1 and use an explicit client timeout. Never use `http.Post` or bare `&http.Client{}`.
+6. Proof First: Every P0/P1 fix requires an automated test (using `testcontainers-go` for real Postgres/Kafka where applicable) that passes under `go test -race ./...`.
+7. Scope Fence: Do NOT add Prometheus, Grafana, OpenTelemetry, Jaeger, Kubernetes, mTLS, or bulk CSV features during this 3-week sprint. Use stdlib `log/slog` JSON logging with `request_id` and `payout_id`.

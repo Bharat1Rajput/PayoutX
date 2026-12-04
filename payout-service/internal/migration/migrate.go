@@ -9,11 +9,8 @@ import (
 	_ "github.com/golang-migrate/migrate/v4/source/file"
 )
 
-func Run(dbURL string) error {
-	m, err := migrate.New(
-		"file:///app/migrations",
-		dbURL,
-	)
+func Run(dbURL, migrationsPath string) error {
+	m, err := migrate.New(migrationsPath, dbURL)
 	if err != nil {
 		return err
 	}

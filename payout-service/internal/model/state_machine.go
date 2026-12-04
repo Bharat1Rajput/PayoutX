@@ -1,30 +1,36 @@
 package model
 
 var AllowedTransitions = map[string][]string{
-	PayoutCreated: {
+	PayoutInitiated: {
+		PayoutQueued,
+		PayoutRejected,
+	},
+	PayoutQueued: {
 		PayoutProcessing,
 	},
 	PayoutProcessing: {
+		PayoutPendingConfirmation,
+		PayoutFailed,
+		PayoutQueued,
+	},
+	PayoutPendingConfirmation: {
 		PayoutSuccess,
 		PayoutFailed,
 	},
+	PayoutSuccess: {
+		PayoutReversed,
+	},
 }
 
-func IsValidTransition(
-	current string,
-	next string,
-) bool {
-
+func IsValidTransition(current string, next string) bool {
 	allowedStates, exists := AllowedTransitions[current]
 	if !exists {
 		return false
 	}
-
 	for _, state := range allowedStates {
 		if state == next {
 			return true
 		}
 	}
-
 	return false
 }

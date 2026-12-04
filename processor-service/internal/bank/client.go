@@ -2,18 +2,27 @@ package bank
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 )
 
 type Client struct {
-	baseURL string
+	baseURL    string
+	httpClient *http.Client
 }
 
-func NewClient(baseURL string) *Client {
+func NewClient(baseURL string, timeout time.Duration) *Client {
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
 	return &Client{
 		baseURL: baseURL,
+		httpClient: &http.Client{
+			Timeout: timeout,
+		},
 	}
 }
 
@@ -27,43 +36,36 @@ type CreatePayoutResponse struct {
 	Status        string `json:"status"`
 }
 
-func (c *Client) CreatePayout(
-	req CreatePayoutRequest,
-) (*CreatePayoutResponse, error) {
-
+func (c *Client) CreatePayout(ctx context.Context, req CreatePayoutRequest) (*CreatePayoutResponse, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}
 
-	resp, err := http.Post(
+	httpReq, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
 		c.baseURL+"/payouts",
-		"application/json",
 		bytes.NewBuffer(body),
 	)
-
 	if err != nil {
 		return nil, err
 	}
+	httpReq.Header.Set("Content-Type", "application/json")
 
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf(
-			"bank returned status code: %d",
-			resp.StatusCode,
-		)
+		return nil, fmt.Errorf("bank returned status code: %d", resp.StatusCode)
 	}
 
 	var response CreatePayoutResponse
-
-	err = json.NewDecoder(resp.Body).Decode(
-		&response,
-	)
-
-	if err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
 		return nil, err
 	}
-
 	return &response, nil
 }

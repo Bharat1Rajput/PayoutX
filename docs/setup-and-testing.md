@@ -36,22 +36,25 @@ docker compose down -v
 ## Health checks
 
 ```bash
-curl.exe http://localhost:8080/health
-curl.exe http://localhost:8081/health
+curl.exe http://localhost:8080/healthz
+curl.exe http://localhost:8080/readyz
+curl.exe http://localhost:8081/healthz
 docker compose ps
 ```
 
-Both HTTP calls return `{"status":"UP"}`. PostgreSQL, payout-service, and mock-bank should report `healthy` in `docker compose ps`.
+`/healthz` returns `{"status":"UP"}`. `/readyz` pings Postgres. PostgreSQL, payout-service, and mock-bank should report `healthy` in `docker compose ps`.
+
+For Week 1 automated + idempotency/CAS checks, see [WEEK1_TESTING.md](WEEK1_TESTING.md).
 
 ## Create and follow a payout
 
-Use a new idempotency key for each new payout:
+Use a new idempotency key for each new payout. `X-Merchant-ID` is required (demo merchant seeded in migrations):
 
 ```bash
-curl.exe -X POST http://localhost:8080/payouts -H "Content-Type: application/json" -d "{\"beneficiary_id\":\"beneficiary-001\",\"idempotency_key\":\"payout-test-001\",\"amount\":1000}"
+curl.exe -X POST http://localhost:8080/payouts -H "Content-Type: application/json" -H "X-Merchant-ID: 11111111-1111-1111-1111-111111111111" -d "{\"beneficiary_id\":\"beneficiary-001\",\"idempotency_key\":\"payout-test-001\",\"amount\":1000,\"currency\":\"INR\",\"mode\":\"IMPS\"}"
 ```
 
-The immediate response has a payout UUID and status `CREATED`.
+The immediate response has a payout UUID and status `QUEUED`.
 
 Watch the flow:
 
