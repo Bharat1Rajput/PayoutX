@@ -15,6 +15,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /ledger-service ./ledg
 FROM alpine:3.20
 
 COPY --from=builder /ledger-service /ledger-service
+COPY --from=builder /app/ledger-service/migrations /app/migrations
 
 EXPOSE 50051
 

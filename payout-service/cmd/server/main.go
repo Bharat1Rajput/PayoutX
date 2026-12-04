@@ -18,10 +18,12 @@ import (
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/handler"
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/kafka"
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/migration"
+	"github.com/Bharat1Rajput/payoutX/payout-service/internal/model"
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/outbox"
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/reconciliation"
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/repository"
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/service"
+	"github.com/Bharat1Rajput/payoutX/payout-service/internal/sweeper"
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/transaction"
 )
 
@@ -47,7 +49,7 @@ func main() {
 	outboxRepo := repository.NewPostgresOutboxRepo(db)
 	txManager := transaction.NewPostgresManager(db)
 
-	outboxProducer := kafka.NewProducer(cfg.KafkaBroker, "payout.created")
+	outboxProducer := kafka.NewProducer(cfg.KafkaBroker, model.TopicPayoutRequested)
 	publisher := outbox.NewPublisher(outboxRepo, outboxProducer)
 
 	ledgerClient := grpcClient.NewLedgerClient(cfg.LedgerAddr)
@@ -58,10 +60,11 @@ func main() {
 		txManager,
 		outboxRepo,
 	)
-	payoutHandler := handler.NewPayoutHandler(payoutService)
+	payoutHandler := handler.NewPayoutHandler(payoutService, cfg.BankWebhookSecret)
 
 	bankClient := bank.NewClient(cfg.MockBankURL, cfg.HTTPClientTimeout)
 	reconciliationService := reconciliation.NewService(payoutService, bankClient)
+	initiatedSweeper := sweeper.New(payoutService)
 
 	router := gin.New()
 	router.Use(gin.Recovery())
@@ -94,6 +97,7 @@ func main() {
 
 	go publisher.Start(ctx)
 	go reconciliationService.Start(ctx)
+	go initiatedSweeper.Start(ctx)
 
 	server := &http.Server{
 		Addr:              cfg.PayoutServiceAddr,

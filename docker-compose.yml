@@ -9,6 +9,7 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init-databases.sql:/docker-entrypoint-initdb.d/01-init-databases.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U admin -d payoutx"]
       interval: 5s
@@ -42,6 +43,8 @@ services:
     build:
       context: .
       dockerfile: ledger-service/Dockerfile
+    environment:
+      POSTGRES_URL: postgres://admin:admin@postgres:5432/payoutx_ledger?sslmode=disable
     depends_on:
       postgres:
         condition: service_healthy
@@ -52,6 +55,13 @@ services:
     build:
       context: .
       dockerfile: mock-bank/Dockerfile
+    environment:
+      BANK_WEBHOOK_SECRET: dev-bank-webhook-secret
+      PAYOUT_WEBHOOK_URL: http://payout-service:8080/webhooks/bank
+      POSTGRES_URL: postgres://admin:admin@postgres:5432/mockbank?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "8081:8081"
     healthcheck:
@@ -64,6 +74,12 @@ services:
     build:
       context: .
       dockerfile: payout-service/Dockerfile
+    environment:
+      POSTGRES_URL: postgres://admin:admin@postgres:5432/payoutx?sslmode=disable
+      LEDGER_ADDR: ledger-service:50051
+      BANK_WEBHOOK_SECRET: dev-bank-webhook-secret
+      KAFKA_BROKER: kafka:9092
+      MOCK_BANK_URL: http://mock-bank:8081
     depends_on:
       postgres:
         condition: service_healthy
@@ -85,6 +101,11 @@ services:
     build:
       context: .
       dockerfile: processor-service/Dockerfile
+    environment:
+      KAFKA_BROKER: kafka:9092
+      PAYOUT_SERVICE_URL: http://payout-service:8080
+      MOCK_BANK_URL: http://mock-bank:8081
+      HTTP_CLIENT_TIMEOUT: "3s"
     depends_on:
       kafka:
         condition: service_started

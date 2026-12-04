@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/model"
 	"github.com/jackc/pgx/v5"
@@ -256,4 +257,49 @@ func (r *PostgresPayoutRepo) CountByMerchantIdempotencyKey(
 		key,
 	).Scan(&count)
 	return count, err
+}
+
+func (r *PostgresPayoutRepo) ClaimStaleInitiated(
+	ctx context.Context,
+	olderThan time.Duration,
+	limit int,
+) ([]model.Payout, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	rows, err := tx.Query(ctx, `
+		SELECT `+payoutSelectColumns()+`
+		FROM payouts
+		WHERE status = $1
+		  AND updated_at < now() - ($2 * interval '1 second')
+		ORDER BY updated_at ASC
+		LIMIT $3
+		FOR UPDATE SKIP LOCKED
+	`, model.PayoutInitiated, int(olderThan.Seconds()), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var payouts []model.Payout
+	for rows.Next() {
+		payout, err := scanPayout(rows)
+		if err != nil {
+			return nil, err
+		}
+		payouts = append(payouts, *payout)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return payouts, nil
 }

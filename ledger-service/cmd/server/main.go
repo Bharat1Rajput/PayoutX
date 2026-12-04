@@ -13,6 +13,7 @@ import (
 
 	grpcHandler "github.com/Bharat1Rajput/payoutX/ledger-service/internal/grpc"
 	"github.com/Bharat1Rajput/payoutX/ledger-service/internal/database"
+	"github.com/Bharat1Rajput/payoutX/ledger-service/internal/migration"
 	"github.com/Bharat1Rajput/payoutX/ledger-service/internal/repository"
 	"github.com/Bharat1Rajput/payoutX/ledger-service/internal/service"
 
@@ -24,6 +25,14 @@ func main() {
 
 	cfg, err := LoadConfig()
 	if err != nil {
+		log.Fatal(err)
+	}
+
+	migrationsPath := os.Getenv("MIGRATIONS_PATH")
+	if migrationsPath == "" {
+		migrationsPath = "file:///app/migrations"
+	}
+	if err := migration.Run(cfg.PostgresURL, migrationsPath); err != nil {
 		log.Fatal(err)
 	}
 

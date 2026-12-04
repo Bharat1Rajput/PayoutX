@@ -12,7 +12,7 @@ type Config struct {
 
 func LoadConfig() (Config, error) {
 	cfg := Config{
-		PostgresURL:       getenv("POSTGRES_URL", "postgres://admin:admin@postgres:5432/payoutx?sslmode=disable"),
+		PostgresURL:       getenv("POSTGRES_URL", "postgres://admin:admin@postgres:5432/payoutx_ledger?sslmode=disable"),
 		LedgerServiceAddr: getenv("LEDGER_SERVICE_ADDR", ":50051"),
 	}
 	if cfg.PostgresURL == "" {

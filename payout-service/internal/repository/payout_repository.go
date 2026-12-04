@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"time"
 
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/model"
 	"github.com/jackc/pgx/v5"
@@ -24,4 +25,5 @@ type PayoutRepository interface {
 	UpdateBankReference(ctx context.Context, payoutID string, bankReference string) error
 	GetProcessing(ctx context.Context) ([]model.Payout, error)
 	CountByMerchantIdempotencyKey(ctx context.Context, merchantID, key string) (int, error)
+	ClaimStaleInitiated(ctx context.Context, olderThan time.Duration, limit int) ([]model.Payout, error)
 }

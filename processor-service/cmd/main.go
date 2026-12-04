@@ -29,7 +29,7 @@ func main() {
 	payoutWorker := worker.NewPayoutWorker(bankClient, payoutClient, dlqProducer)
 	consumer := kafka.NewConsumer(
 		cfg.KafkaBroker,
-		"payout.created",
+		"payout.requested",
 		"processor-group",
 		payoutWorker,
 	)

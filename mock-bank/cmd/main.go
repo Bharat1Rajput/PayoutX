@@ -12,16 +12,31 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Bharat1Rajput/payoutX/mock-bank/internal/faults"
 	"github.com/Bharat1Rajput/payoutX/mock-bank/internal/handler"
 	"github.com/Bharat1Rajput/payoutX/mock-bank/internal/service"
+	"github.com/Bharat1Rajput/payoutX/mock-bank/internal/store"
 )
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
 
 	cfg := LoadConfig()
-	payoutService := service.NewPayoutService(cfg.PayoutServiceURL, cfg.HTTPClientTimeout)
-	payoutHandler := handler.NewPayoutHandler(payoutService)
+	st, err := store.Open(context.Background(), cfg.PostgresURL)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer st.Close()
+
+	faultCfg := faults.New()
+	payoutService := service.NewPayoutService(
+		cfg.PayoutServiceURL,
+		cfg.WebhookSecret,
+		cfg.HTTPClientTimeout,
+		st,
+		faultCfg,
+	)
+	payoutHandler := handler.NewPayoutHandler(payoutService, faultCfg)
 
 	router := gin.New()
 	router.Use(gin.Recovery())
@@ -32,7 +47,10 @@ func main() {
 		c.JSON(http.StatusOK, gin.H{"status": "UP"})
 	})
 	router.POST("/payouts", payoutHandler.CreatePayout)
+	router.GET("/payouts", payoutHandler.GetPayout)
 	router.GET("/payouts/:id", payoutHandler.GetPayout)
+	router.POST("/admin/faults", payoutHandler.UpdateFaults)
+	router.GET("/admin/faults", payoutHandler.GetFaults)
 
 	server := &http.Server{
 		Addr:              cfg.MockBankAddr,

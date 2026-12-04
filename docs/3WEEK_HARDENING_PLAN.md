@@ -22,6 +22,16 @@ Closes P0 money-correctness and P1 stuck-payout/security failures from the CTO a
 - [ ] CAS `Transition()` wired for status/webhook/recon
 - [ ] Exit tests green under `go test -race ./...`
 
-## Week 2–3 (out of this sprint slice)
+## Week 2 checklist
 
-Ledger saga + release on FAILED; bank timeout classification; Kafka at-least-once consumer hardening; HMAC webhooks; remove public PATCH.
+- [ ] Dedicated `payoutx_ledger` DB; accounts/journals/postings; drop payout `ledger_entries`
+- [ ] Reserve/Settle/Release/Reverse/GetBalance with journal ON CONFLICT
+- [ ] Create-Payout saga: INITIATED → Reserve → QUEUED+outbox or REJECTED
+- [ ] INITIATED sweeper (`FOR UPDATE SKIP LOCKED`)
+- [ ] Mock-bank SQLite + executions + `/admin/faults` + HMAC webhooks
+- [ ] Processor `Idempotency-Key` + timeout → `PENDING_CONFIRMATION`
+- [ ] Exit tests in `docs/WEEK2_TESTING.md`
+
+## Week 3 (next)
+
+Kafka manual commit / SKIP LOCKED outbox; webhook inbox; remove public PATCH.

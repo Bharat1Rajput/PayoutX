@@ -1,23 +1,28 @@
 package handler
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/model"
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/service"
+	"github.com/Bharat1Rajput/payoutX/payout-service/internal/webhook"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
 
 type PayoutHandler struct {
-	svc *service.PayoutService
+	svc           *service.PayoutService
+	webhookSecret string
 }
 
-func NewPayoutHandler(svc *service.PayoutService) *PayoutHandler {
-	return &PayoutHandler{svc: svc}
+func NewPayoutHandler(svc *service.PayoutService, webhookSecret string) *PayoutHandler {
+	return &PayoutHandler{svc: svc, webhookSecret: webhookSecret}
 }
 
 func (h *PayoutHandler) CreatePayout(c *gin.Context) {
@@ -51,6 +56,8 @@ func (h *PayoutHandler) CreatePayout(c *gin.Context) {
 			writeBadRequest(c, err.Error())
 		case errors.Is(err, model.ErrIdempotencyKeyReused):
 			writeError(c, http.StatusUnprocessableEntity, "idempotency_key_reused", "idempotency key reused with different payload")
+		case errors.Is(err, model.ErrInsufficientFunds):
+			writeError(c, http.StatusUnprocessableEntity, "insufficient_funds", "insufficient available balance")
 		default:
 			slog.Error("create payout failed",
 				"request_id", reqID,
@@ -69,11 +76,11 @@ func (h *PayoutHandler) CreatePayout(c *gin.Context) {
 		"created", created,
 	)
 
-	status := http.StatusOK
+	statusCode := http.StatusOK
 	if created {
-		status = http.StatusCreated
+		statusCode = http.StatusCreated
 	}
-	c.JSON(status, res)
+	c.JSON(statusCode, res)
 }
 
 func (h *PayoutHandler) GetPayout(c *gin.Context) {
@@ -90,13 +97,30 @@ func (h *PayoutHandler) GetPayout(c *gin.Context) {
 }
 
 func (h *PayoutHandler) HandleBankWebhook(c *gin.Context) {
+	body, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		writeBadRequest(c, "unable to read body")
+		return
+	}
+
+	if err := webhook.Verify(
+		h.webhookSecret,
+		c.GetHeader("X-Bank-Timestamp"),
+		c.GetHeader("X-Bank-Signature"),
+		body,
+		5*time.Minute,
+	); err != nil {
+		writeError(c, http.StatusUnauthorized, "invalid_signature", "webhook signature rejected")
+		return
+	}
+
 	var req model.BankWebhookRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := json.Unmarshal(body, &req); err != nil {
 		writeBadRequest(c, "invalid json body")
 		return
 	}
 
-	err := h.svc.UpdatePayoutStatus(
+	err = h.svc.UpdatePayoutStatus(
 		c.Request.Context(),
 		req.PayoutID,
 		req.Status,

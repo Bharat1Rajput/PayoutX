@@ -11,7 +11,14 @@ HTTP payout API with Postgres persistence, transactional outbox → Kafka, ledge
 | `ledger-service` | gRPC ledger postings |
 | `mock-bank` | Simulated bank + delayed webhook |
 
-## Create payout
+## Create payout (saga)
+
+1. Claim row as `INITIATED` (`ON CONFLICT` idempotency)
+2. `ledger.Reserve` (available → on_hold)
+3. On success: `INITIATED → QUEUED` + outbox `payout.requested`
+4. On insufficient funds: `INITIATED → REJECTED` → `422 insufficient_funds`
+
+Stale `INITIATED` rows are recovered by a sweeper (re-runs Reserve; journal is idempotent).
 
 `POST /payouts`
 

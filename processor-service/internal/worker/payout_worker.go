@@ -45,6 +45,7 @@ func (w *PayoutWorker) ExecutePayout(event model.PayoutCreatedEvent) error {
 		lastErr error
 	)
 	const maxRetries = 3
+	sawTimeout := false
 
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		slog.Info("calling bank",
@@ -60,6 +61,9 @@ func (w *PayoutWorker) ExecutePayout(event model.PayoutCreatedEvent) error {
 		if lastErr == nil {
 			break
 		}
+		if bank.IsTimeout(lastErr) {
+			sawTimeout = true
+		}
 
 		slog.Warn("bank call failed",
 			"payout_id", event.PayoutID,
@@ -72,6 +76,15 @@ func (w *PayoutWorker) ExecutePayout(event model.PayoutCreatedEvent) error {
 	}
 
 	if lastErr != nil {
+		// G6: ambiguous timeout is never FAILED.
+		if sawTimeout || bank.IsTimeout(lastErr) {
+			if err := w.payoutClient.UpdateStatus(ctx, event.PayoutID, model.PayoutPendingConfirmation); err != nil {
+				return fmt.Errorf("failed to mark pending confirmation after timeout: %w", err)
+			}
+			slog.Warn("bank timeout classified as pending confirmation", "payout_id", event.PayoutID)
+			return nil
+		}
+
 		if err := w.payoutClient.UpdateStatus(ctx, event.PayoutID, model.PayoutFailed); err != nil {
 			slog.Error("failed to mark payout as failed", "payout_id", event.PayoutID, "error", err)
 		}
@@ -95,7 +108,6 @@ func (w *PayoutWorker) ExecutePayout(event model.PayoutCreatedEvent) error {
 		return fmt.Errorf("failed to update bank reference: %w", err)
 	}
 
-	// Ambiguous completion path: wait for webhook/enquiry rather than SUCCESS here.
 	if err := w.payoutClient.UpdateStatus(ctx, event.PayoutID, model.PayoutPendingConfirmation); err != nil {
 		return fmt.Errorf("failed to mark pending confirmation: %w", err)
 	}

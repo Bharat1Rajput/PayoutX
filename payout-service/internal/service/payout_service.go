@@ -17,6 +17,8 @@ import (
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/transaction"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type PayoutService struct {
@@ -84,50 +86,14 @@ func (s *PayoutService) CreatePayout(
 		UpdatedAt:      now,
 	}
 
-	event := kafka.PayoutCreatedEvent{
-		PayoutID:      payout.ID,
-		BeneficiaryID: payout.BeneficiaryID,
-		Amount:        payout.Amount,
-		Status:        model.PayoutQueued,
-	}
-	eventBytes, err := json.Marshal(event)
-	if err != nil {
-		return nil, false, err
-	}
-
 	var claimed bool
 	err = s.txManager.WithinTransaction(ctx, func(tx pgx.Tx) error {
 		inserted, err := s.repo.TryInsertTx(ctx, tx, payout)
 		if err != nil {
 			return err
 		}
-		if !inserted {
-			claimed = false
-			return nil
-		}
-		claimed = true
-
-		if err := s.repo.TransitionTx(
-			ctx,
-			tx,
-			payout.ID,
-			model.PayoutInitiated,
-			model.PayoutQueued,
-			"create",
-			"queued for processing",
-		); err != nil {
-			return err
-		}
-		payout.Status = model.PayoutQueued
-
-		outboxEvent := &model.OutboxEvent{
-			ID:        uuid.NewString(),
-			Topic:     "payout.created",
-			Payload:   eventBytes,
-			Status:    model.OutboxPending,
-			CreatedAt: now,
-		}
-		return s.outboxRepo.CreateOutboxEvent(ctx, tx, outboxEvent)
+		claimed = inserted
+		return nil
 	})
 	if err != nil {
 		return nil, false, err
@@ -147,20 +113,67 @@ func (s *PayoutService) CreatePayout(
 		}, false, nil
 	}
 
-	if s.ledgerClient != nil {
-		if err := s.ledgerClient.CreateLedgerEntries(ctx, payout.ID, payout.Amount); err != nil {
-			slog.Error("ledger debit failed after payout claim",
-				"payout_id", payout.ID,
-				"error", err,
-			)
-			return nil, false, err
-		}
+	if err := s.advanceFromInitiated(ctx, payout); err != nil {
+		return nil, false, err
 	}
 
+	current, err := s.repo.GetByID(ctx, payout.ID)
+	if err != nil {
+		return nil, false, err
+	}
 	return &model.CreatePayoutResponse{
-		ID:     payout.ID,
-		Status: payout.Status,
+		ID:     current.ID,
+		Status: current.Status,
 	}, true, nil
+}
+
+// advanceFromInitiated runs Reserve then QUEUED+outbox, or REJECTED on insufficient funds.
+func (s *PayoutService) advanceFromInitiated(ctx context.Context, payout *model.Payout) error {
+	err := s.ledgerClient.Reserve(ctx, payout.ID, payout.MerchantID, payout.Amount)
+	if err != nil {
+		if status.Code(err) == codes.FailedPrecondition {
+			_ = s.Transition(ctx, nil, payout.ID, model.PayoutInitiated, model.PayoutRejected, "saga", "insufficient funds")
+			return model.ErrInsufficientFunds
+		}
+		return err
+	}
+
+	event := kafka.PayoutCreatedEvent{
+		PayoutID:      payout.ID,
+		BeneficiaryID: payout.BeneficiaryID,
+		Amount:        payout.Amount,
+		Status:        model.PayoutQueued,
+	}
+	eventBytes, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+
+	return s.txManager.WithinTransaction(ctx, func(tx pgx.Tx) error {
+		if err := s.repo.TransitionTx(
+			ctx,
+			tx,
+			payout.ID,
+			model.PayoutInitiated,
+			model.PayoutQueued,
+			"saga",
+			"reserved and queued",
+		); err != nil {
+			if errors.Is(err, model.ErrTransitionConflict) {
+				return nil
+			}
+			return err
+		}
+		outboxEvent := &model.OutboxEvent{
+			ID:          uuid.NewString(),
+			AggregateID: payout.ID,
+			Topic:       model.TopicPayoutRequested,
+			Payload:     eventBytes,
+			Status:      model.OutboxPending,
+			CreatedAt:   time.Now().UTC(),
+		}
+		return s.outboxRepo.CreateOutboxEvent(ctx, tx, outboxEvent)
+	})
 }
 
 func validateCreateRequest(req model.CreatePayoutRequest) error {
@@ -242,10 +255,42 @@ func (s *PayoutService) UpdatePayoutStatus(
 			return getErr
 		}
 		if current.Status == newStatus {
-			return nil
+			return s.applyLedgerForStatus(ctx, current, newStatus)
 		}
+		return err
 	}
-	return err
+	if err != nil {
+		return err
+	}
+
+	updated, err := s.repo.GetByID(ctx, payoutID)
+	if err != nil {
+		return err
+	}
+	return s.applyLedgerForStatus(ctx, updated, newStatus)
+}
+
+func (s *PayoutService) applyLedgerForStatus(ctx context.Context, payout *model.Payout, newStatus string) error {
+	if s.ledgerClient == nil {
+		return nil
+	}
+	var err error
+	switch newStatus {
+	case model.PayoutSuccess:
+		err = s.ledgerClient.Settle(ctx, payout.ID, payout.MerchantID, payout.Amount)
+	case model.PayoutFailed:
+		err = s.ledgerClient.Release(ctx, payout.ID, payout.MerchantID, payout.Amount)
+	case model.PayoutReversed:
+		err = s.ledgerClient.Reverse(ctx, payout.ID, payout.MerchantID, payout.Amount)
+	}
+	if err != nil {
+		slog.Error("ledger side-effect failed",
+			"payout_id", payout.ID,
+			"status", newStatus,
+			"error", err,
+		)
+	}
+	return nil
 }
 
 func (s *PayoutService) UpdateBankReference(
@@ -258,4 +303,21 @@ func (s *PayoutService) UpdateBankReference(
 
 func (s *PayoutService) GetProcessing(ctx context.Context) ([]model.Payout, error) {
 	return s.repo.GetProcessing(ctx)
+}
+
+func (s *PayoutService) SweepStaleInitiated(ctx context.Context, olderThan time.Duration) (int, error) {
+	payouts, err := s.repo.ClaimStaleInitiated(ctx, olderThan, 50)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for i := range payouts {
+		p := payouts[i]
+		if err := s.advanceFromInitiated(ctx, &p); err != nil && !errors.Is(err, model.ErrInsufficientFunds) {
+			slog.Warn("sweeper advance failed", "payout_id", p.ID, "error", err)
+			continue
+		}
+		n++
+	}
+	return n, nil
 }

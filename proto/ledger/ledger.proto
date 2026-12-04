@@ -2,23 +2,39 @@ syntax = "proto3";
 
 package ledger;
 
-option go_package = "./proto/ledger";
+option go_package = "github.com/Bharat1Rajput/payoutX/proto/ledger";
 
 service LedgerService {
-
-  rpc CreateLedgerEntries (
-    CreateLedgerEntriesRequest
-  ) returns (
-    CreateLedgerEntriesResponse
-  );
-
+  rpc Reserve (LedgerPostingRequest) returns (LedgerPostingResponse);
+  rpc Settle (LedgerPostingRequest) returns (LedgerPostingResponse);
+  rpc Release (LedgerPostingRequest) returns (LedgerPostingResponse);
+  rpc Reverse (LedgerPostingRequest) returns (LedgerPostingResponse);
+  rpc GetBalance (GetBalanceRequest) returns (GetBalanceResponse);
+  rpc CreditAvailable (CreditAvailableRequest) returns (LedgerPostingResponse);
 }
 
-message CreateLedgerEntriesRequest {
-  string transaction_id = 1;
+message LedgerPostingRequest {
+  string reference_id = 1;
+  string merchant_id = 2;
+  int64 amount = 3;
+}
+
+message LedgerPostingResponse {
+  string journal_id = 1;
+  bool replayed = 2;
+}
+
+message GetBalanceRequest {
+  string account_id = 1;
+}
+
+message GetBalanceResponse {
+  string account_id = 1;
+  int64 balance = 2;
+}
+
+message CreditAvailableRequest {
+  string merchant_id = 1;
   int64 amount = 2;
-}
-
-message CreateLedgerEntriesResponse {
-  string message = 1;
+  string reference_id = 3;
 }

@@ -7,8 +7,13 @@ import (
 )
 
 type LedgerRepo interface {
-	CreateEntries(
+	EnsureMerchantAccounts(ctx context.Context, merchantID string) error
+	PostJournal(
 		ctx context.Context,
-		entries []model.LedgerEntry,
-	) error
+		referenceID string,
+		postingType string,
+		lines []model.PostingLine,
+	) (*model.JournalResult, error)
+	GetBalance(ctx context.Context, accountID string) (int64, error)
+	CountJournals(ctx context.Context, referenceID, postingType string) (int, error)
 }
