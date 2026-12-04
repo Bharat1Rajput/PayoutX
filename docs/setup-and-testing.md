@@ -72,7 +72,7 @@ webhook sent for payout=...
 POST /webhooks/bank 200
 ```
 
-The mock bank deliberately produces failures. A failed payout shows three bank attempts, then a DLQ message.
+The mock bank can inject faults via `/admin/faults`. Retryable 503s go to `payout.retry`; poison payloads go to `payout-dlq`. Ambiguous timeouts become `PENDING_CONFIRMATION` (never `FAILED`).
 
 ## Inspect PostgreSQL
 
@@ -106,27 +106,40 @@ docker compose exec postgres psql -U admin -d payoutx -c "\dt"
 docker compose exec kafka kafka-topics --bootstrap-server kafka:9092 --list
 ```
 
-Expected topics include:
+Expected topics (12 partitions via `kafka-init`):
 
 ```text
-payout.created
+payout.requested
+payout.retry
+payout-dlq
+payout.processing
+payout.bank_accepted
+payout.bank_rejected
+payout.bank_unknown
 __consumer_offsets
 ```
-
-`payout-dlq` appears after a payout exhausts its retries.
 
 ## HTTP endpoints
 
 | Method | URL | Purpose |
 | --- | --- | --- |
-| `GET` | `http://localhost:8080/health` | Payout-service health. |
+| `GET` | `http://localhost:8080/healthz` | Payout-service health. |
 | `POST` | `http://localhost:8080/payouts` | Create an idempotent payout. |
-| `PATCH` | `http://localhost:8080/payouts/{id}/status` | Operational status update. |
-| `PATCH` | `http://localhost:8080/payouts/{id}/bank-reference` | Operational bank-reference update. |
-| `POST` | `http://localhost:8080/webhooks/bank` | Bank webhook receiver. |
-| `GET` | `http://localhost:8081/health` | Mock-bank health. |
+| `GET` | `http://localhost:8080/payouts/:id` | Fetch payout status. |
+| `POST` | `http://localhost:8080/webhooks/bank` | Bank webhook (HMAC); inbox + 200. |
+| `GET` | `http://localhost:8081/healthz` | Mock-bank health. |
 | `POST` | `http://localhost:8081/payouts` | Mock-bank payout endpoint. |
-| `GET` | `http://localhost:8081/payouts/{bank-reference}` | Read mock-bank payout status. |
+| `GET` | `http://localhost:8081/payouts?payout_id=` | Status enquiry by payout id. |
+| `POST` | `http://localhost:8081/admin/faults` | Configure fault injection. |
+
+Public `PATCH /payouts/:id/status` and `PATCH /payouts/:id/bank-reference` were removed (single-writer via Kafka result events).
+
+Chaos proof:
+
+```bash
+make prove
+# Windows: powershell -File scripts/prove.ps1
+```
 
 ## Troubleshooting
 
@@ -142,4 +155,4 @@ docker compose logs --tail 150 payout-service processor-service mock-bank
 
 For accepted payouts, verify payout-service receives `POST /webhooks/bank 200`.
 
-If mock-bank was recreated after accepting a payout, its in-memory record was lost. That old test payout cannot reconcile to success; create a fresh payout or mark the stale test record failed through the existing status endpoint.
+If mock-bank was recreated after accepting a payout, its DB record may be gone. Create a fresh payout; reconciliation recovers `PENDING_CONFIRMATION` via `GET /payouts?payout_id=`.

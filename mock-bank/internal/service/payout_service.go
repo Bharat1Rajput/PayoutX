@@ -102,6 +102,7 @@ func (s *PayoutService) CreatePayout(ctx context.Context, req model.CreatePayout
 		PayoutID:      req.PayoutID,
 		Status:        "SUCCESS",
 		BankReference: ref,
+		Amount:        req.Amount,
 	}); err != nil {
 		return CreateResult{StatusCode: 500, Err: err}
 	}
@@ -132,13 +133,15 @@ func (s *PayoutService) GetPayout(ctx context.Context, idOrRef string) (*model.G
 		return nil, err
 	}
 	return &model.GetPayoutResponse{
-		PayoutID: p.PayoutID,
-		Status:   p.Status,
+		PayoutID:      p.PayoutID,
+		Status:        p.Status,
+		BankReference: p.BankReference,
+		Amount:        p.Amount,
 	}, nil
 }
 
 func (s *PayoutService) dispatchWebhooks(payoutID string, cfg faults.Config) {
-	if cfg.DropWebhook {
+	if roll(cfg.DropWebhook) {
 		slog.Info("dropping webhook", "payout_id", payoutID)
 		return
 	}
@@ -156,7 +159,7 @@ func (s *PayoutService) dispatchWebhooks(payoutID string, cfg faults.Config) {
 
 	send("SUCCESS", 2*time.Second)
 
-	if cfg.DuplicateWebhook {
+	if roll(cfg.DuplicateWebhook) {
 		send("SUCCESS", 500*time.Millisecond)
 	}
 	if cfg.ReverseAfterSuccess {
@@ -170,7 +173,12 @@ func (s *PayoutService) dispatchWebhooks(payoutID string, cfg faults.Config) {
 }
 
 func (s *PayoutService) sendWebhook(payoutID, status string) {
-	bodyStruct := model.BankWebhookRequest{PayoutID: payoutID, Status: status}
+	eventID := uuid.NewString()
+	bodyStruct := model.BankWebhookRequest{
+		EventID:  eventID,
+		PayoutID: payoutID,
+		Status:   status,
+	}
 	body, err := json.Marshal(bodyStruct)
 	if err != nil {
 		slog.Error("webhook marshal error", "error", err)
@@ -179,7 +187,6 @@ func (s *PayoutService) sendWebhook(payoutID, status string) {
 
 	ts := time.Now().Unix()
 	sig := hmacutil.Sign(s.webhookSecret, ts, body)
-	eventID := uuid.NewString()
 
 	ctx, cancel := context.WithTimeout(context.Background(), s.httpClient.Timeout)
 	defer cancel()
@@ -200,7 +207,7 @@ func (s *PayoutService) sendWebhook(payoutID, status string) {
 		return
 	}
 	defer resp.Body.Close()
-	slog.Info("webhook sent", "payout_id", payoutID, "status", status, "status_code", resp.StatusCode)
+	slog.Info("webhook sent", "payout_id", payoutID, "status", status, "event_id", eventID, "status_code", resp.StatusCode)
 }
 
 func roll(p float64) bool {

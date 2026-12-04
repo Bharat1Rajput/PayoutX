@@ -10,6 +10,7 @@ func TestStateMachine_AllPairs(t *testing.T) {
 		{PayoutProcessing, PayoutPendingConfirmation}:          true,
 		{PayoutProcessing, PayoutFailed}:                       true,
 		{PayoutProcessing, PayoutQueued}:                       true,
+		{PayoutProcessing, PayoutSuccess}:                      true,
 		{PayoutPendingConfirmation, PayoutSuccess}:             true,
 		{PayoutPendingConfirmation, PayoutFailed}:              true,
 		{PayoutSuccess, PayoutReversed}:                        true,

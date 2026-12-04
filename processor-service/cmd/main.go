@@ -8,9 +8,11 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/Bharat1Rajput/payoutX/processor-service/internal/bank"
 	"github.com/Bharat1Rajput/payoutX/processor-service/internal/kafka"
-	"github.com/Bharat1Rajput/payoutX/processor-service/internal/payout"
+	"github.com/Bharat1Rajput/payoutX/processor-service/internal/store"
 	"github.com/Bharat1Rajput/payoutX/processor-service/internal/worker"
 )
 
@@ -22,22 +24,31 @@ func main() {
 		log.Fatal(err)
 	}
 
-	bankClient := bank.NewClient(cfg.MockBankURL, cfg.HTTPClientTimeout)
-	payoutClient := payout.NewClient(cfg.PayoutServiceURL, cfg.HTTPClientTimeout)
-	dlqProducer := kafka.NewProducer(cfg.KafkaBroker, "payout-dlq")
+	db, err := pgxpool.New(context.Background(), cfg.PostgresURL)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
 
-	payoutWorker := worker.NewPayoutWorker(bankClient, payoutClient, dlqProducer)
+	bankClient := bank.NewClient(cfg.MockBankURL, cfg.HTTPClientTimeout)
+	publisher := kafka.NewMultiTopicProducer(cfg.KafkaBroker)
+	defer publisher.Close()
+
+	payoutWorker := worker.NewPayoutWorker(bankClient, publisher)
+	processed := store.NewProcessedStore(db)
 	consumer := kafka.NewConsumer(
 		cfg.KafkaBroker,
-		"payout.requested",
 		"processor-group",
 		payoutWorker,
+		processed,
+		publisher,
+		cfg.WorkerPoolSize,
 	)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	slog.Info("processor-service starting")
+	slog.Info("processor-service starting", "workers", cfg.WorkerPoolSize)
 	consumer.Start(ctx)
 	slog.Info("processor-service stopped")
 }

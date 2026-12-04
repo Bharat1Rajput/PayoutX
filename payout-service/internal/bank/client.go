@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -29,15 +30,21 @@ type GetPayoutResponse struct {
 	PayoutID      string `json:"payout_id"`
 	Status        string `json:"status"`
 	BankReference string `json:"bank_reference,omitempty"`
+	Amount        int64  `json:"amount,omitempty"`
 }
 
+// GetPayoutByPayoutID queries mock-bank by payout_id so crashes before
+// storing bank_reference still recover (B4).
 func (c *Client) GetPayout(ctx context.Context, payoutID string) (*GetPayoutResponse, error) {
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodGet,
-		fmt.Sprintf("%s/payouts/%s", c.baseURL, payoutID),
-		nil,
-	)
+	u, err := url.Parse(c.baseURL + "/payouts")
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	q.Set("payout_id", payoutID)
+	u.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, err
 	}

@@ -5,116 +5,163 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
+	"math/rand"
 	"time"
 
 	"github.com/Bharat1Rajput/payoutX/processor-service/internal/bank"
 	"github.com/Bharat1Rajput/payoutX/processor-service/internal/model"
-	"github.com/Bharat1Rajput/payoutX/processor-service/internal/payout"
 	"github.com/Bharat1Rajput/payoutX/processor-service/internal/port"
 )
 
 type PayoutWorker struct {
-	bankClient   *bank.Client
-	payoutClient *payout.Client
-	dlqProducer  port.DLQPublisher
+	bankClient bankClient
+	publisher  port.EventPublisher
 }
 
-func NewPayoutWorker(
-	bankClient *bank.Client,
-	payoutClient *payout.Client,
-	dlqProducer port.DLQPublisher,
-) *PayoutWorker {
+type bankClient interface {
+	CreatePayout(ctx context.Context, req bank.CreatePayoutRequest) (*bank.CreatePayoutResponse, error)
+}
+
+func NewPayoutWorker(bankClient *bank.Client, publisher port.EventPublisher) *PayoutWorker {
 	return &PayoutWorker{
-		bankClient:   bankClient,
-		payoutClient: payoutClient,
-		dlqProducer:  dlqProducer,
+		bankClient: bankClient,
+		publisher:  publisher,
 	}
 }
 
-func (w *PayoutWorker) ExecutePayout(event model.PayoutCreatedEvent) error {
-	ctx := context.Background()
+type WorkItem struct {
+	PayoutID      string
+	BeneficiaryID string
+	Amount        int64
+	Attempt       int
+	NotBefore     time.Time
+}
 
-	slog.Info("starting payout processing", "payout_id", event.PayoutID)
+func (w *PayoutWorker) ExecutePayout(ctx context.Context, item WorkItem) error {
+	if item.Attempt <= 0 {
+		item.Attempt = 1
+	}
 
-	if err := w.payoutClient.UpdateStatus(ctx, event.PayoutID, model.PayoutProcessing); err != nil {
+	slog.Info("starting payout processing",
+		"payout_id", item.PayoutID,
+		"attempt", item.Attempt,
+	)
+
+	if !item.NotBefore.IsZero() {
+		if wait := time.Until(item.NotBefore); wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+
+	// Single-writer: signal PROCESSING before bank call.
+	if err := w.publishJSON(ctx, model.TopicPayoutProcessing, item.PayoutID, model.PayoutProcessingEvent{
+		PayoutID: item.PayoutID,
+		Amount:   item.Amount,
+	}); err != nil {
+		return fmt.Errorf("publish processing: %w", err)
+	}
+
+	resp, err := w.bankClient.CreatePayout(ctx, bank.CreatePayoutRequest{
+		PayoutID: item.PayoutID,
+		Amount:   item.Amount,
+	})
+	if err == nil {
+		return w.publishJSON(ctx, model.TopicPayoutBankAccepted, item.PayoutID, model.PayoutBankAcceptedEvent{
+			PayoutID:      item.PayoutID,
+			Amount:        item.Amount,
+			BankReference: resp.BankReference,
+		})
+	}
+
+	switch {
+	case bank.IsBusinessReject(err):
+		slog.Info("bank business reject", "payout_id", item.PayoutID, "error", err)
+		return w.publishJSON(ctx, model.TopicPayoutBankRejected, item.PayoutID, model.PayoutBankRejectedEvent{
+			PayoutID: item.PayoutID,
+			Amount:   item.Amount,
+			Reason:   err.Error(),
+		})
+
+	case bank.IsRetryablePreExec(err):
+		if item.Attempt >= model.MaxRetryAttempts {
+			slog.Error("retryable exhausted; poison to dlq",
+				"payout_id", item.PayoutID,
+				"attempt", item.Attempt,
+				"error", err,
+			)
+			return w.publishPoison(ctx, item, err.Error())
+		}
+		return w.publishRetry(ctx, item, err.Error())
+
+	case bank.IsAmbiguous(err):
+		// G6: never blind-retry, never FAILED.
+		slog.Warn("bank ambiguous timeout/unknown", "payout_id", item.PayoutID, "error", err)
+		return w.publishJSON(ctx, model.TopicPayoutBankUnknown, item.PayoutID, model.PayoutBankUnknownEvent{
+			PayoutID: item.PayoutID,
+			Amount:   item.Amount,
+			Reason:   err.Error(),
+		})
+
+	default:
+		slog.Warn("unclassified bank error treated as ambiguous", "payout_id", item.PayoutID, "error", err)
+		return w.publishJSON(ctx, model.TopicPayoutBankUnknown, item.PayoutID, model.PayoutBankUnknownEvent{
+			PayoutID: item.PayoutID,
+			Amount:   item.Amount,
+			Reason:   err.Error(),
+		})
+	}
+}
+
+func (w *PayoutWorker) publishRetry(ctx context.Context, item WorkItem, reason string) error {
+	next := item.Attempt + 1
+	backoff := retryBackoff(next)
+	evt := model.PayoutRetryEvent{
+		PayoutID:      item.PayoutID,
+		BeneficiaryID: item.BeneficiaryID,
+		Amount:        item.Amount,
+		Attempt:       next,
+		NotBefore:     time.Now().UTC().Add(backoff),
+		Reason:        reason,
+	}
+	slog.Info("scheduling retry",
+		"payout_id", item.PayoutID,
+		"attempt", next,
+		"not_before", evt.NotBefore,
+		"backoff", backoff.String(),
+	)
+	return w.publishJSON(ctx, model.TopicPayoutRetry, item.PayoutID, evt)
+}
+
+func (w *PayoutWorker) publishPoison(ctx context.Context, item WorkItem, reason string) error {
+	return w.publishJSON(ctx, model.TopicPayoutDLQ, item.PayoutID, model.PayoutFailedEvent{
+		PayoutID: item.PayoutID,
+		Amount:   item.Amount,
+		Reason:   reason,
+	})
+}
+
+func (w *PayoutWorker) publishJSON(ctx context.Context, topic, key string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
 		return err
 	}
+	return w.publisher.PublishTo(ctx, topic, []byte(key), b)
+}
 
-	var (
-		resp    *bank.CreatePayoutResponse
-		lastErr error
-	)
-	const maxRetries = 3
-	sawTimeout := false
-
-	for attempt := 1; attempt <= maxRetries; attempt++ {
-		slog.Info("calling bank",
-			"payout_id", event.PayoutID,
-			"attempt", attempt,
-			"max_retries", maxRetries,
-		)
-
-		resp, lastErr = w.bankClient.CreatePayout(ctx, bank.CreatePayoutRequest{
-			PayoutID: event.PayoutID,
-			Amount:   event.Amount,
-		})
-		if lastErr == nil {
-			break
-		}
-		if bank.IsTimeout(lastErr) {
-			sawTimeout = true
-		}
-
-		slog.Warn("bank call failed",
-			"payout_id", event.PayoutID,
-			"attempt", attempt,
-			"error", lastErr,
-		)
-		if attempt < maxRetries {
-			time.Sleep(2 * time.Second)
-		}
+func retryBackoff(attempt int) time.Duration {
+	// Exponential: 1s, 2s, 4s, ... capped at 60s, plus jitter up to 20%.
+	exp := math.Pow(2, float64(attempt-1))
+	base := time.Duration(exp) * time.Second
+	if base > 60*time.Second {
+		base = 60 * time.Second
 	}
-
-	if lastErr != nil {
-		// G6: ambiguous timeout is never FAILED.
-		if sawTimeout || bank.IsTimeout(lastErr) {
-			if err := w.payoutClient.UpdateStatus(ctx, event.PayoutID, model.PayoutPendingConfirmation); err != nil {
-				return fmt.Errorf("failed to mark pending confirmation after timeout: %w", err)
-			}
-			slog.Warn("bank timeout classified as pending confirmation", "payout_id", event.PayoutID)
-			return nil
-		}
-
-		if err := w.payoutClient.UpdateStatus(ctx, event.PayoutID, model.PayoutFailed); err != nil {
-			slog.Error("failed to mark payout as failed", "payout_id", event.PayoutID, "error", err)
-		}
-
-		failedEvent := model.PayoutFailedEvent{
-			PayoutID: event.PayoutID,
-			Amount:   event.Amount,
-			Reason:   lastErr.Error(),
-		}
-		eventBytes, err := json.Marshal(failedEvent)
-		if err != nil {
-			return err
-		}
-		if err := w.dlqProducer.Publish(ctx, []byte(event.PayoutID), eventBytes); err != nil {
-			slog.Error("failed to publish dlq event", "payout_id", event.PayoutID, "error", err)
-		}
-		return fmt.Errorf("bank call failed after %d attempts: %w", maxRetries, lastErr)
-	}
-
-	if err := w.payoutClient.UpdateBankReference(ctx, event.PayoutID, resp.BankReference); err != nil {
-		return fmt.Errorf("failed to update bank reference: %w", err)
-	}
-
-	if err := w.payoutClient.UpdateStatus(ctx, event.PayoutID, model.PayoutPendingConfirmation); err != nil {
-		return fmt.Errorf("failed to mark pending confirmation: %w", err)
-	}
-
-	slog.Info("payout pending confirmation",
-		"payout_id", event.PayoutID,
-		"bank_reference", resp.BankReference,
-	)
-	return nil
+	jitter := time.Duration(rand.Int63n(int64(base)/5 + 1))
+	return base + jitter
 }

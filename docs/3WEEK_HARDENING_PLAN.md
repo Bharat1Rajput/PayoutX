@@ -32,6 +32,13 @@ Closes P0 money-correctness and P1 stuck-payout/security failures from the CTO a
 - [ ] Processor `Idempotency-Key` + timeout → `PENDING_CONFIRMATION`
 - [ ] Exit tests in `docs/WEEK2_TESTING.md`
 
-## Week 3 (next)
+## Week 3 checklist
 
-Kafka manual commit / SKIP LOCKED outbox; webhook inbox; remove public PATCH.
+- [x] Outbox `FOR UPDATE SKIP LOCKED` + multi-topic publish keyed by `aggregate_id`
+- [x] Kafka topics with 12 partitions (`kafka-init`)
+- [x] Processor manual `FetchMessage`/`CommitMessages` + `processed_events` + `payout.retry` worker pool
+- [x] Remove public PATCH; bank result events → single-writer `Transition()` + ledger
+- [x] G6 bank classification (4xx / 503 / ambiguous → `PENDING_CONFIRMATION`)
+- [x] Webhook HMAC + `webhook_inbox` async processing
+- [x] Recon nullable `bank_reference` + enquire by `payout_id`
+- [x] `cmd/auditor` I1–I8 + `make prove`

@@ -92,7 +92,7 @@ func openMigratedPool(t *testing.T, dsn string) *pgxpool.Pool {
 	t.Cleanup(func() {
 		// Keep shared TEST_DATABASE_URL DB usable across tests; truncate payout tables.
 		_, _ = pool.Exec(context.Background(), `
-			TRUNCATE payout_status_history, outbox_events, payouts RESTART IDENTITY CASCADE
+			TRUNCATE payout_status_history, outbox_events, webhook_inbox, processed_events, payouts RESTART IDENTITY CASCADE
 		`)
 		pool.Close()
 	})

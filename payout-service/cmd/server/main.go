@@ -18,13 +18,13 @@ import (
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/handler"
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/kafka"
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/migration"
-	"github.com/Bharat1Rajput/payoutX/payout-service/internal/model"
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/outbox"
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/reconciliation"
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/repository"
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/service"
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/sweeper"
 	"github.com/Bharat1Rajput/payoutX/payout-service/internal/transaction"
+	"github.com/Bharat1Rajput/payoutX/payout-service/internal/webhook"
 )
 
 func main() {
@@ -47,9 +47,10 @@ func main() {
 
 	repo := repository.NewPostgresPayoutRepo(db)
 	outboxRepo := repository.NewPostgresOutboxRepo(db)
+	webhookInbox := repository.NewWebhookInboxRepo(db)
 	txManager := transaction.NewPostgresManager(db)
 
-	outboxProducer := kafka.NewProducer(cfg.KafkaBroker, model.TopicPayoutRequested)
+	outboxProducer := kafka.NewMultiTopicProducer(cfg.KafkaBroker)
 	publisher := outbox.NewPublisher(outboxRepo, outboxProducer)
 
 	ledgerClient := grpcClient.NewLedgerClient(cfg.LedgerAddr)
@@ -60,11 +61,14 @@ func main() {
 		txManager,
 		outboxRepo,
 	)
+	payoutService.SetWebhookInbox(webhookInbox)
 	payoutHandler := handler.NewPayoutHandler(payoutService, cfg.BankWebhookSecret)
 
 	bankClient := bank.NewClient(cfg.MockBankURL, cfg.HTTPClientTimeout)
 	reconciliationService := reconciliation.NewService(payoutService, bankClient)
 	initiatedSweeper := sweeper.New(payoutService)
+	inboxRunner := webhook.NewInboxRunner(payoutService, time.Second)
+	resultConsumer := kafka.NewResultConsumer(cfg.KafkaBroker, "payout-result-group", payoutService)
 
 	router := gin.New()
 	router.Use(gin.Recovery())
@@ -88,9 +92,8 @@ func main() {
 
 	router.POST("/payouts", payoutHandler.CreatePayout)
 	router.GET("/payouts/:id", payoutHandler.GetPayout)
-	router.PATCH("/payouts/:id/status", payoutHandler.UpdatePayoutStatus)
 	router.POST("/webhooks/bank", payoutHandler.HandleBankWebhook)
-	router.PATCH("/payouts/:id/bank-reference", payoutHandler.UpdateBankReference)
+	// Public PATCH status / bank-reference removed (B5 single-writer).
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -98,6 +101,8 @@ func main() {
 	go publisher.Start(ctx)
 	go reconciliationService.Start(ctx)
 	go initiatedSweeper.Start(ctx)
+	go inboxRunner.Start(ctx)
+	go resultConsumer.Start(ctx)
 
 	server := &http.Server{
 		Addr:              cfg.PayoutServiceAddr,

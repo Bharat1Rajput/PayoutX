@@ -36,8 +36,30 @@ services:
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
     ports:
       - "9092:9092"
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  kafka-init:
+    image: confluentinc/cp-kafka:7.5.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        for topic in payout.requested payout.retry payout-dlq payout.processing payout.bank_accepted payout.bank_rejected payout.bank_unknown; do
+          kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists \
+            --topic "$$topic" --partitions 12 --replication-factor 1
+        done
+        kafka-topics --bootstrap-server kafka:9092 --list
+    restart: "no"
 
   ledger-service:
     build:
@@ -84,7 +106,9 @@ services:
       postgres:
         condition: service_healthy
       kafka:
-        condition: service_started
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
       ledger-service:
         condition: service_started
       mock-bank:
@@ -105,10 +129,16 @@ services:
       KAFKA_BROKER: kafka:9092
       PAYOUT_SERVICE_URL: http://payout-service:8080
       MOCK_BANK_URL: http://mock-bank:8081
+      POSTGRES_URL: postgres://admin:admin@postgres:5432/payoutx?sslmode=disable
       HTTP_CLIENT_TIMEOUT: "3s"
+      WORKER_POOL_SIZE: "8"
     depends_on:
       kafka:
-        condition: service_started
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
       payout-service:
         condition: service_healthy
       mock-bank:

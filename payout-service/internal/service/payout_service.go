@@ -26,6 +26,7 @@ type PayoutService struct {
 	ledgerClient port.LedgerClient
 	txManager    transaction.Manager
 	outboxRepo   repository.OutboxRepository
+	webhookInbox *repository.WebhookInboxRepo
 }
 
 func NewPayoutService(
@@ -40,6 +41,10 @@ func NewPayoutService(
 		txManager:    txManager,
 		outboxRepo:   outboxRepo,
 	}
+}
+
+func (s *PayoutService) SetWebhookInbox(repo *repository.WebhookInboxRepo) {
+	s.webhookInbox = repo
 }
 
 func RequestHash(beneficiaryID string, amount int64, currency, mode string) (string, error) {
@@ -289,6 +294,7 @@ func (s *PayoutService) applyLedgerForStatus(ctx context.Context, payout *model.
 			"status", newStatus,
 			"error", err,
 		)
+		return err
 	}
 	return nil
 }
@@ -299,6 +305,129 @@ func (s *PayoutService) UpdateBankReference(
 	bankReference string,
 ) error {
 	return s.repo.UpdateBankReference(ctx, payoutID, bankReference)
+}
+
+// ApplyProcessing handles payout.processing (QUEUED → PROCESSING).
+func (s *PayoutService) ApplyProcessing(ctx context.Context, payoutID string) error {
+	return s.transitionIfNeeded(ctx, payoutID, model.PayoutProcessing, "processor", "bank execute started")
+}
+
+// ApplyBankAccepted stores bank_reference and moves to PENDING_CONFIRMATION.
+func (s *PayoutService) ApplyBankAccepted(ctx context.Context, payoutID, bankReference string) error {
+	if bankReference != "" {
+		if err := s.repo.UpdateBankReference(ctx, payoutID, bankReference); err != nil {
+			return err
+		}
+	}
+	return s.transitionIfNeeded(ctx, payoutID, model.PayoutPendingConfirmation, "processor", "bank accepted")
+}
+
+// ApplyBankRejected moves PROCESSING → FAILED and releases the reserve.
+func (s *PayoutService) ApplyBankRejected(ctx context.Context, payoutID, reason string) error {
+	if reason == "" {
+		reason = "bank rejected"
+	}
+	return s.transitionIfNeeded(ctx, payoutID, model.PayoutFailed, "processor", reason)
+}
+
+// ApplyBankUnknown moves PROCESSING → PENDING_CONFIRMATION (G6); never FAILED.
+func (s *PayoutService) ApplyBankUnknown(ctx context.Context, payoutID, reason string) error {
+	if reason == "" {
+		reason = "bank ambiguous"
+	}
+	return s.transitionIfNeeded(ctx, payoutID, model.PayoutPendingConfirmation, "processor", reason)
+}
+
+func (s *PayoutService) transitionIfNeeded(ctx context.Context, payoutID, to, source, reason string) error {
+	payout, err := s.repo.GetByID(ctx, payoutID)
+	if err != nil {
+		return err
+	}
+	if payout.Status == to {
+		return s.applyLedgerForStatus(ctx, payout, to)
+	}
+	// Already past target (e.g. webhook beat bank_accepted) — idempotent no-op.
+	if isTerminalOrPast(payout.Status, to) {
+		return nil
+	}
+	if !model.IsValidTransition(payout.Status, to) {
+		// If still QUEUED and target is PENDING_CONFIRMATION, step through PROCESSING.
+		if payout.Status == model.PayoutQueued && to == model.PayoutPendingConfirmation {
+			if err := s.Transition(ctx, nil, payoutID, model.PayoutQueued, model.PayoutProcessing, source, reason); err != nil &&
+				!errors.Is(err, model.ErrTransitionConflict) {
+				return err
+			}
+			return s.UpdatePayoutStatus(ctx, payoutID, to, source, reason)
+		}
+		if payout.Status == model.PayoutQueued && to == model.PayoutFailed {
+			if err := s.Transition(ctx, nil, payoutID, model.PayoutQueued, model.PayoutProcessing, source, reason); err != nil &&
+				!errors.Is(err, model.ErrTransitionConflict) {
+				return err
+			}
+			return s.UpdatePayoutStatus(ctx, payoutID, to, source, reason)
+		}
+		return fmt.Errorf("%w: %s -> %s", model.ErrInvalidTransition, payout.Status, to)
+	}
+	return s.UpdatePayoutStatus(ctx, payoutID, to, source, reason)
+}
+
+func isTerminalOrPast(current, target string) bool {
+	order := map[string]int{
+		model.PayoutInitiated:           0,
+		model.PayoutQueued:              1,
+		model.PayoutProcessing:          2,
+		model.PayoutPendingConfirmation: 3,
+		model.PayoutSuccess:             4,
+		model.PayoutFailed:              4,
+		model.PayoutRejected:            4,
+		model.PayoutReversed:            5,
+	}
+	return order[current] > order[target]
+}
+
+func (s *PayoutService) EnqueueWebhook(ctx context.Context, eventID, payoutID string, payload []byte) error {
+	if s.webhookInbox == nil {
+		return fmt.Errorf("webhook inbox not configured")
+	}
+	_, err := s.webhookInbox.Insert(ctx, eventID, payoutID, payload)
+	return err
+}
+
+func (s *PayoutService) ProcessWebhookInbox(ctx context.Context) error {
+	if s.webhookInbox == nil {
+		return nil
+	}
+	rows, err := s.webhookInbox.ClaimUnprocessed(ctx, 50)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		var req model.BankWebhookRequest
+		if err := json.Unmarshal(row.Payload, &req); err != nil {
+			slog.Error("webhook payload decode failed", "event_id", row.BankEventID, "error", err)
+			continue
+		}
+		err := s.UpdatePayoutStatus(ctx, row.PayoutID, req.Status, "webhook", "bank webhook")
+		if err != nil {
+			if errors.Is(err, model.ErrPayoutNotFound) ||
+				errors.Is(err, model.ErrInvalidTransition) ||
+				errors.Is(err, model.ErrTransitionConflict) {
+				slog.Warn("webhook transition skipped",
+					"payout_id", row.PayoutID,
+					"event_id", row.BankEventID,
+					"error", err,
+				)
+				continue
+			}
+			slog.Error("webhook process failed",
+				"payout_id", row.PayoutID,
+				"event_id", row.BankEventID,
+				"error", err,
+			)
+			_ = s.webhookInbox.Requeue(ctx, row.BankEventID)
+		}
+	}
+	return nil
 }
 
 func (s *PayoutService) GetProcessing(ctx context.Context) ([]model.Payout, error) {

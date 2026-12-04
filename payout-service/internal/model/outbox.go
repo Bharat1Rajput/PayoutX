@@ -13,7 +13,14 @@ type OutboxEvent struct {
 
 const (
 	OutboxPending = "PENDING"
+	OutboxClaimed = "CLAIMED"
 	OutboxSent    = "SENT"
 
-	TopicPayoutRequested = "payout.requested"
+	TopicPayoutRequested    = "payout.requested"
+	TopicPayoutRetry        = "payout.retry"
+	TopicPayoutDLQ          = "payout-dlq"
+	TopicPayoutProcessing   = "payout.processing"
+	TopicPayoutBankAccepted = "payout.bank_accepted"
+	TopicPayoutBankRejected = "payout.bank_rejected"
+	TopicPayoutBankUnknown  = "payout.bank_unknown"
 )

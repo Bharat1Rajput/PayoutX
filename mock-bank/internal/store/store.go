@@ -15,6 +15,7 @@ type Payout struct {
 	PayoutID      string
 	Status        string
 	BankReference string
+	Amount        int64
 }
 
 type Store struct {
@@ -40,13 +41,15 @@ func (s *Store) migrate(ctx context.Context) error {
 CREATE TABLE IF NOT EXISTS bank_payouts (
   payout_id TEXT PRIMARY KEY,
   status TEXT NOT NULL,
-  bank_reference TEXT NOT NULL
+  bank_reference TEXT NOT NULL,
+  amount BIGINT NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS executions (
   id BIGSERIAL PRIMARY KEY,
   payout_id TEXT NOT NULL UNIQUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE bank_payouts ADD COLUMN IF NOT EXISTS amount BIGINT NOT NULL DEFAULT 0;
 `)
 	return err
 }
@@ -54,8 +57,9 @@ CREATE TABLE IF NOT EXISTS executions (
 func (s *Store) GetByPayoutID(ctx context.Context, payoutID string) (Payout, bool, error) {
 	var p Payout
 	err := s.db.QueryRow(ctx, `
-		SELECT payout_id, status, bank_reference FROM bank_payouts WHERE payout_id = $1
-	`, payoutID).Scan(&p.PayoutID, &p.Status, &p.BankReference)
+		SELECT payout_id, status, bank_reference, COALESCE(amount, 0)
+		FROM bank_payouts WHERE payout_id = $1
+	`, payoutID).Scan(&p.PayoutID, &p.Status, &p.BankReference, &p.Amount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Payout{}, false, nil
 	}
@@ -68,8 +72,9 @@ func (s *Store) GetByPayoutID(ctx context.Context, payoutID string) (Payout, boo
 func (s *Store) GetByBankReference(ctx context.Context, ref string) (Payout, bool, error) {
 	var p Payout
 	err := s.db.QueryRow(ctx, `
-		SELECT payout_id, status, bank_reference FROM bank_payouts WHERE bank_reference = $1
-	`, ref).Scan(&p.PayoutID, &p.Status, &p.BankReference)
+		SELECT payout_id, status, bank_reference, COALESCE(amount, 0)
+		FROM bank_payouts WHERE bank_reference = $1
+	`, ref).Scan(&p.PayoutID, &p.Status, &p.BankReference, &p.Amount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Payout{}, false, nil
 	}
@@ -81,12 +86,13 @@ func (s *Store) GetByBankReference(ctx context.Context, ref string) (Payout, boo
 
 func (s *Store) SavePayout(ctx context.Context, p Payout) error {
 	_, err := s.db.Exec(ctx, `
-		INSERT INTO bank_payouts (payout_id, status, bank_reference)
-		VALUES ($1, $2, $3)
+		INSERT INTO bank_payouts (payout_id, status, bank_reference, amount)
+		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (payout_id) DO UPDATE SET
 			status = EXCLUDED.status,
-			bank_reference = EXCLUDED.bank_reference
-	`, p.PayoutID, p.Status, p.BankReference)
+			bank_reference = EXCLUDED.bank_reference,
+			amount = CASE WHEN EXCLUDED.amount > 0 THEN EXCLUDED.amount ELSE bank_payouts.amount END
+	`, p.PayoutID, p.Status, p.BankReference, p.Amount)
 	return err
 }
 
@@ -109,6 +115,28 @@ func (s *Store) ExecutionCount(ctx context.Context, payoutID string) (int, error
 	return n, err
 }
 
+func (s *Store) ListExecuted(ctx context.Context) ([]Payout, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT b.payout_id, b.status, b.bank_reference, COALESCE(b.amount, 0)
+		FROM bank_payouts b
+		INNER JOIN executions e ON e.payout_id = b.payout_id
+		WHERE b.status IN ('SUCCESS', 'REVERSED')
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Payout
+	for rows.Next() {
+		var p Payout
+		if err := rows.Scan(&p.PayoutID, &p.Status, &p.BankReference, &p.Amount); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) Close() {
 	s.db.Close()
 }
@@ -127,7 +155,6 @@ func Lookup(ctx context.Context, s *Store, idOrRef string) (Payout, error) {
 	return Payout{}, fmt.Errorf("payout not found")
 }
 
-// Ping is a tiny health helper.
 func (s *Store) Ping(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()

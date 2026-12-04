@@ -26,12 +26,12 @@ func payoutSelectColumns() string {
 		beneficiary_id,
 		idempotency_key,
 		request_hash,
-		COALESCE(bank_reference, ''),
+		bank_reference,
 		amount,
 		currency,
 		mode,
 		status,
-		COALESCE(failure_reason, ''),
+		failure_reason,
 		version,
 		created_at,
 		updated_at
@@ -40,24 +40,32 @@ func payoutSelectColumns() string {
 
 func scanPayout(row pgx.Row) (*model.Payout, error) {
 	var payout model.Payout
+	var bankRef *string
+	var failureReason *string
 	err := row.Scan(
 		&payout.ID,
 		&payout.MerchantID,
 		&payout.BeneficiaryID,
 		&payout.IdempotencyKey,
 		&payout.RequestHash,
-		&payout.BankReference,
+		&bankRef,
 		&payout.Amount,
 		&payout.Currency,
 		&payout.Mode,
 		&payout.Status,
-		&payout.FailureReason,
+		&failureReason,
 		&payout.Version,
 		&payout.CreatedAt,
 		&payout.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
+	}
+	if bankRef != nil {
+		payout.BankReference = *bankRef
+	}
+	if failureReason != nil {
+		payout.FailureReason = *failureReason
 	}
 	return &payout, nil
 }

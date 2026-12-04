@@ -215,7 +215,7 @@ func newSagaHarness(t *testing.T) (*service.PayoutService, *repository.PostgresP
 
 	t.Cleanup(func() {
 		_, _ = payoutPool.Exec(context.Background(), `
-			TRUNCATE payout_status_history, outbox_events, payouts RESTART IDENTITY CASCADE
+			TRUNCATE payout_status_history, outbox_events, webhook_inbox, processed_events, payouts RESTART IDENTITY CASCADE
 		`)
 		_, _ = ledgerPool.Exec(context.Background(), `
 			TRUNCATE postings, journals RESTART IDENTITY CASCADE;

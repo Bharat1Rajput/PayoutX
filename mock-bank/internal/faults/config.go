@@ -5,14 +5,14 @@ import "sync"
 type Config struct {
 	mu sync.RWMutex
 
-	FailBeforeExecute     float64 `json:"fail_before_execute"`
-	TimeoutAfterExecute   float64 `json:"timeout_after_execute"`
-	RejectInvalidAccount  float64 `json:"p_reject_invalid_account"`
-	DropWebhook           bool    `json:"drop_webhook"`
-	DuplicateWebhook      bool    `json:"duplicate_webhook"`
-	OutOfOrderWebhook     bool    `json:"out_of_order_webhook"`
-	ReverseAfterSuccess   bool    `json:"reverse_after_success"`
-	TimeoutSleepSeconds   int     `json:"timeout_sleep_seconds"`
+	FailBeforeExecute    float64 `json:"fail_before_execute"`
+	TimeoutAfterExecute  float64 `json:"timeout_after_execute"`
+	RejectInvalidAccount float64 `json:"p_reject_invalid_account"`
+	DropWebhook          float64 `json:"drop_webhook"`
+	DuplicateWebhook     float64 `json:"duplicate_webhook"`
+	OutOfOrderWebhook    bool    `json:"out_of_order_webhook"`
+	ReverseAfterSuccess  bool    `json:"reverse_after_success"`
+	TimeoutSleepSeconds  int     `json:"timeout_sleep_seconds"`
 }
 
 func New() *Config {

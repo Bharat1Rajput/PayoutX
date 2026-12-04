@@ -12,6 +12,7 @@ var AllowedTransitions = map[string][]string{
 		PayoutPendingConfirmation,
 		PayoutFailed,
 		PayoutQueued,
+		PayoutSuccess, // webhook may beat bank_accepted under race
 	},
 	PayoutPendingConfirmation: {
 		PayoutSuccess,

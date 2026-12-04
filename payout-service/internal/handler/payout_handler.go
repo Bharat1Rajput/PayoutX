@@ -119,71 +119,21 @@ func (h *PayoutHandler) HandleBankWebhook(c *gin.Context) {
 		writeBadRequest(c, "invalid json body")
 		return
 	}
-
-	err = h.svc.UpdatePayoutStatus(
-		c.Request.Context(),
-		req.PayoutID,
-		req.Status,
-		"webhook",
-		"bank webhook",
-	)
-	if err != nil {
-		switch {
-		case errors.Is(err, model.ErrPayoutNotFound):
-			writeError(c, http.StatusNotFound, "not_found", "payout not found")
-		case errors.Is(err, model.ErrInvalidTransition), errors.Is(err, model.ErrTransitionConflict):
-			writeError(c, http.StatusConflict, "invalid_transition", "status transition rejected")
-		default:
-			writeError(c, http.StatusInternalServerError, "internal_error", "failed to process webhook")
-		}
+	if req.EventID == "" || req.PayoutID == "" {
+		writeBadRequest(c, "event_id and payout_id required")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "webhook processed"})
-}
-
-func (h *PayoutHandler) UpdatePayoutStatus(c *gin.Context) {
-	payoutID := c.Param("id")
-	var req model.UpdateStatusRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		writeBadRequest(c, "invalid json body")
+	// Durable inbox first; always 200 after accept so banks stop retrying.
+	if err := h.svc.EnqueueWebhook(c.Request.Context(), req.EventID, req.PayoutID, body); err != nil {
+		slog.Error("webhook inbox insert failed",
+			"payout_id", req.PayoutID,
+			"event_id", req.EventID,
+			"error", err,
+		)
+		writeError(c, http.StatusInternalServerError, "internal_error", "failed to accept webhook")
 		return
 	}
 
-	err := h.svc.UpdatePayoutStatus(
-		c.Request.Context(),
-		payoutID,
-		req.Status,
-		"processor",
-		"status update",
-	)
-	if err != nil {
-		switch {
-		case errors.Is(err, model.ErrPayoutNotFound):
-			writeError(c, http.StatusNotFound, "not_found", "payout not found")
-		case errors.Is(err, model.ErrInvalidTransition), errors.Is(err, model.ErrTransitionConflict):
-			writeError(c, http.StatusConflict, "invalid_transition", "status transition rejected")
-		default:
-			writeError(c, http.StatusInternalServerError, "internal_error", "failed to update status")
-		}
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"message": "status updated"})
-}
-
-func (h *PayoutHandler) UpdateBankReference(c *gin.Context) {
-	payoutID := c.Param("id")
-	var req model.UpdateBankReferenceRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		writeBadRequest(c, "invalid json body")
-		return
-	}
-
-	if err := h.svc.UpdateBankReference(c.Request.Context(), payoutID, req.BankReference); err != nil {
-		writeError(c, http.StatusInternalServerError, "internal_error", "failed to update bank reference")
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"message": "bank reference updated"})
+	c.JSON(http.StatusOK, gin.H{"message": "webhook accepted"})
 }

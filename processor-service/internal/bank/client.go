@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"syscall"
 	"time"
 )
 
@@ -38,6 +40,28 @@ type CreatePayoutResponse struct {
 	Status        string `json:"status"`
 }
 
+// Error classes for G6 routing.
+var (
+	ErrBusinessReject  = errors.New("bank_business_reject")
+	ErrRetryablePreExec = errors.New("bank_retryable_pre_exec")
+	ErrAmbiguous       = errors.New("bank_ambiguous")
+)
+
+type ClassifiedError struct {
+	Class   error
+	Status  int
+	Message string
+}
+
+func (e *ClassifiedError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return e.Class.Error()
+}
+
+func (e *ClassifiedError) Unwrap() error { return e.Class }
+
 func (c *Client) CreatePayout(ctx context.Context, req CreatePayoutRequest) (*CreatePayoutResponse, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -58,31 +82,66 @@ func (c *Client) CreatePayout(ctx context.Context, req CreatePayoutRequest) (*Cr
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, err
+		return nil, classifyTransportError(err)
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("bank returned status code: %d", resp.StatusCode)
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+
+	if resp.StatusCode == http.StatusOK {
+		var response CreatePayoutResponse
+		if err := json.Unmarshal(respBody, &response); err != nil {
+			return nil, &ClassifiedError{Class: ErrAmbiguous, Status: resp.StatusCode, Message: "decode response: " + err.Error()}
+		}
+		return &response, nil
 	}
 
-	var response CreatePayoutResponse
-	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
-		return nil, err
-	}
-	return &response, nil
+	return nil, classifyHTTPStatus(resp.StatusCode, string(respBody))
 }
 
-func IsTimeout(err error) bool {
-	if err == nil {
-		return false
+func classifyHTTPStatus(code int, body string) error {
+	msg := fmt.Sprintf("bank returned status code: %d body=%s", code, body)
+	switch {
+	case code == http.StatusServiceUnavailable || code == http.StatusTooManyRequests:
+		return &ClassifiedError{Class: ErrRetryablePreExec, Status: code, Message: msg}
+	case code >= 400 && code < 500:
+		return &ClassifiedError{Class: ErrBusinessReject, Status: code, Message: msg}
+	case code == http.StatusGatewayTimeout || code >= 500:
+		// 5xx after request was sent — ambiguous (may have executed).
+		return &ClassifiedError{Class: ErrAmbiguous, Status: code, Message: msg}
+	default:
+		return &ClassifiedError{Class: ErrAmbiguous, Status: code, Message: msg}
 	}
+}
+
+func classifyTransportError(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
-		return true
+		return &ClassifiedError{Class: ErrAmbiguous, Message: err.Error()}
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
-		return true
+		return &ClassifiedError{Class: ErrAmbiguous, Message: err.Error()}
 	}
-	return false
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return &ClassifiedError{Class: ErrAmbiguous, Message: err.Error()}
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return &ClassifiedError{Class: ErrRetryablePreExec, Message: err.Error()}
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		if errors.Is(opErr.Err, syscall.ECONNREFUSED) {
+			return &ClassifiedError{Class: ErrRetryablePreExec, Message: err.Error()}
+		}
+	}
+	// Default: treat unknown transport failures as ambiguous (safer than FAILED).
+	return &ClassifiedError{Class: ErrAmbiguous, Message: err.Error()}
+}
+
+func IsBusinessReject(err error) bool  { return errors.Is(err, ErrBusinessReject) }
+func IsRetryablePreExec(err error) bool { return errors.Is(err, ErrRetryablePreExec) }
+func IsAmbiguous(err error) bool        { return errors.Is(err, ErrAmbiguous) }
+
+func IsTimeout(err error) bool {
+	return IsAmbiguous(err)
 }

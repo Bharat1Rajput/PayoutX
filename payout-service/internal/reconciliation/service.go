@@ -29,12 +29,8 @@ func (s *Service) Reconcile(ctx context.Context) error {
 	slog.Info("reconciliation scan", "count", len(payouts))
 
 	for _, payout := range payouts {
-		lookupID := payout.BankReference
-		if lookupID == "" {
-			lookupID = payout.ID
-		}
-
-		bankPayout, err := s.bankClient.GetPayout(ctx, lookupID)
+		// Always enquire by payout_id (B4), never require bank_reference.
+		bankPayout, err := s.bankClient.GetPayout(ctx, payout.ID)
 		if err != nil {
 			slog.Warn("bank enquiry failed",
 				"payout_id", payout.ID,
@@ -53,6 +49,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 			"to", bankPayout.Status,
 		)
 
+		// Always through Transition + ledger (never raw UpdateStatus).
 		err = s.payouts.UpdatePayoutStatus(
 			ctx,
 			payout.ID,
